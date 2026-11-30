@@ -13,6 +13,17 @@ REPLY_COUNT_MIN = 1
 REPLY_COUNT_MAX = 10
 DEFAULT_REPLY_TIMEOUT_MS = 1000.0
 DEFAULT_INTERVAL_MS = 50
+STARTUP_PROFILE_NONE = "未选择"
+STARTUP_PROFILE_MEGMEET = "Megmeet - GOO"
+STARTUP_PROFILE_JASIC = "Jasic NBM-500R"
+STARTUP_PROFILES = (
+    STARTUP_PROFILE_NONE,
+    STARTUP_PROFILE_MEGMEET,
+    STARTUP_PROFILE_JASIC,
+)
+STARTUP_ROLE_CLIENT = "给焊机发"
+STARTUP_ROLE_WELDER = "模拟焊机"
+STARTUP_ROLES = (STARTUP_ROLE_CLIENT, STARTUP_ROLE_WELDER)
 # Periodic TX: silent retries before auto-stop (no modal spam).
 PERIOD_FAIL_SILENT_MAX = 3
 
@@ -67,6 +78,9 @@ class AppSettings:
     # Default False: timeline already logs TX from init/send; hide self-echo so
     # 6 TX does not look like a duplicate round. When True, show with 「本机回环」.
     show_self_echo: bool = False
+    # Next launch only. 「未选择」 starts in generic HEX mode.
+    startup_profile: str = STARTUP_PROFILE_MEGMEET
+    startup_role: str = STARTUP_ROLE_WELDER
 
     def clamp(self) -> "AppSettings":
         n = int(self.reply_count)
@@ -93,6 +107,12 @@ class AppSettings:
         # Mutual exclusion: enabling one clears the other (responder wins if both).
         if er and lo:
             lo = False
+        profile = str(self.startup_profile or "").strip()
+        if profile not in STARTUP_PROFILES:
+            profile = STARTUP_PROFILE_MEGMEET
+        role = str(self.startup_role or "").strip()
+        if role not in STARTUP_ROLES:
+            role = STARTUP_ROLE_WELDER
         return AppSettings(
             enable_init_on_connect=enable_init,
             init_module=init_mod,
@@ -106,6 +126,8 @@ class AppSettings:
             enable_responder=er,
             responder_module=resp_mod,
             show_self_echo=bool(self.show_self_echo),
+            startup_profile=profile,
+            startup_role=role,
         )
 
 
@@ -136,6 +158,10 @@ def load_settings(path: Path | None = None) -> AppSettings:
         enable_responder=bool(raw.get("enable_responder", False)),
         responder_module=str(raw.get("responder_module", "") or ""),
         show_self_echo=bool(raw.get("show_self_echo", False)),
+        startup_profile=str(
+            raw.get("startup_profile", STARTUP_PROFILE_MEGMEET) or ""
+        ),
+        startup_role=str(raw.get("startup_role", STARTUP_ROLE_WELDER) or ""),
     ).clamp()
 
 

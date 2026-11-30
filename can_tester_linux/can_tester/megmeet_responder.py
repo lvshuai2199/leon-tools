@@ -105,15 +105,11 @@ def build_reply(state: ResponderState) -> bytes:
 
 
 def apply_auto_arc(state: ResponderState, robot: RobotFrame) -> None:
-    """Hardcoded megmeet_can_responder.py auto behavior (not auto_rules).
+    """Hardcoded arc edge. 寻位成功 stays on the manual checkbox.
 
-    - Seek level true → latch 寻位成功 (touch_ok); never auto-clear (match py).
-      Seek runs even when auto_arc is off (same as py).
+    - Seek does not set or clear touch_ok.
     - When auto_arc and CMD_POLL: weld rising → 起弧成功; falling → clear.
     """
-    # Match py: `if seek: var_touch_ok.set(True)` — outside auto_arc gate.
-    if robot.seek:
-        state.touch_ok = True
     if not state.auto_arc:
         return
     if robot.cmd != CMD_POLL:

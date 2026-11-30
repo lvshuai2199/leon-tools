@@ -61,15 +61,17 @@ def test_auto_arc_rising_falling_edge():
     assert st.arc_ok is False
 
 
-def test_seek_sets_touch_ok():
-    # py: seek = data[1] bit1; level true → latch touch_ok (no auto-clear)
+def test_seek_does_not_set_touch_ok():
+    # 寻位成功 is manual. Robot seek must not latch or clear it.
     st = ResponderState(auto_arc=True, touch_ok=False)
-    on_robot_frame(st, bytes([CMD_POLL, 0x02, 0, 0, 0, 0, 0, 0]))  # seek data[1].bit1
+    reply = on_robot_frame(st, bytes([CMD_POLL, 0x02, 0, 0, 0, 0, 0, 0]))
+    assert st.touch_ok is False
+    assert reply is not None and (reply[1] & 0x04) == 0
+    st.touch_ok = True
+    reply = on_robot_frame(st, bytes([CMD_POLL, 0x00, 0, 0, 0, 0, 0, 0]))
     assert st.touch_ok is True
-    on_robot_frame(st, bytes([CMD_POLL, 0x00, 0, 0, 0, 0, 0, 0]))
-    assert st.touch_ok is True  # latch — match py
-    # seek still works when auto_arc off
-    st2 = ResponderState(auto_arc=False, touch_ok=False)
+    assert reply is not None and reply[1] & 0x04
+    st2 = ResponderState(auto_arc=False, touch_ok=True)
     on_robot_frame(st2, bytes([CMD_POLL, 0x02, 0, 0, 0, 0, 0, 0]))
     assert st2.touch_ok is True
     assert st2.arc_ok is False

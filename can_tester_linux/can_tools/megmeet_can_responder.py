@@ -537,8 +537,6 @@ class MegmeetCanResponder(object):
                 self.var_arc_ok.set(False)
                 self.append_log("起焊↓ 清起弧成功", "info")
             self.last_weld = weld
-        if seek:
-            self.var_touch_ok.set(True)
         if self.var_auto_reply.get():
             self.send_reply(from_auto=True, highlight_change=changed)
 

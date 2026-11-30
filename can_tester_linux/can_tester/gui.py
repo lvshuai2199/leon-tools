@@ -129,6 +129,11 @@ from can_tester.config import (
     PERIOD_FAIL_SILENT_MAX,
     REPLY_COUNT_MAX,
     REPLY_COUNT_MIN,
+    STARTUP_PROFILE_MEGMEET,
+    STARTUP_PROFILE_NONE,
+    STARTUP_PROFILES,
+    STARTUP_ROLE_WELDER,
+    STARTUP_ROLES,
     frame_log_key,
     is_new_or_changed_payload,
     load_settings,
@@ -915,6 +920,14 @@ class SettingsDialog(tk.Toplevel):
         self.count_var = tk.StringVar(value=str(settings.reply_count))
         self.to_var = tk.StringVar(value=str(int(settings.reply_timeout_ms)))
         self.iface_cmd_var = tk.StringVar(value="can0")
+        profile = (settings.startup_profile or "").strip()
+        if profile not in STARTUP_PROFILES:
+            profile = STARTUP_PROFILE_MEGMEET
+        role = (settings.startup_role or "").strip()
+        if role not in STARTUP_ROLES:
+            role = STARTUP_ROLE_WELDER
+        self.startup_profile_var = tk.StringVar(value=profile)
+        self.startup_role_var = tk.StringVar(value=role)
 
         shell = tk.Frame(self, bg=BORDER, bd=0, highlightthickness=0)
         shell.pack(fill=tk.BOTH, expand=True)
@@ -1156,10 +1169,16 @@ class SettingsDialog(tk.Toplevel):
         cmd_btns.rowconfigure(0, minsize=MOD_ROW_H)
         ttk.Button(
             cmd_btns,
+            text="创建并拉起",
+            style="SettingsRow.TButton",
+            command=self._cmd_iface_create_up,
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            cmd_btns,
             text="创建",
             style="SettingsRow.TButton",
             command=self._cmd_iface_create,
-        ).pack(side=tk.LEFT)
+        ).pack(side=tk.LEFT, padx=(MOD_BTN_GAP, 0))
         ttk.Button(
             cmd_btns,
             text="拉起",
@@ -1172,6 +1191,40 @@ class SettingsDialog(tk.Toplevel):
             style="SettingsRow.TButton",
             command=self._cmd_iface_down,
         ).pack(side=tk.LEFT, padx=(MOD_BTN_GAP, 0))
+        r += 1
+        line = tk.Frame(body, bg=BORDER, height=1)
+        line.grid_propagate(False)
+        line.grid(
+            row=r,
+            column=0,
+            columnspan=2,
+            sticky="ew",
+            pady=(SETTINGS_SECTION, SETTINGS_SECTION),
+        )
+        r += 1
+        profile_box = ttk.Combobox(
+            body,
+            textvariable=self.startup_profile_var,
+            values=STARTUP_PROFILES,
+            state="readonly",
+            style="SettingsMod.TCombobox",
+            font=FONT_UI,
+        )
+        profile_box.bind("<<ComboboxSelected>>", self._on_startup_profile)
+        r = self._add_row(body, r, "默认启动", profile_box)
+        body.rowconfigure(r - 1, minsize=MOD_ROW_H)
+        self._iface_body = body
+        self._startup_role_row = r
+        self._startup_role_label = ttk.Label(body, text="角色")
+        self._startup_role_combo = ttk.Combobox(
+            body,
+            textvariable=self.startup_role_var,
+            values=STARTUP_ROLES,
+            state="readonly",
+            style="SettingsMod.TCombobox",
+            font=FONT_UI,
+        )
+        self._place_startup_role()
 
     def _build_init(self, body: ttk.Frame) -> None:
         r = 0
@@ -1639,10 +1692,43 @@ class SettingsDialog(tk.Toplevel):
     def _iface_cmd_name(self) -> str:
         return (self.iface_cmd_var.get() or "").strip() or "can0"
 
+    def _on_startup_profile(self, _event: object | None = None) -> None:
+        self._place_startup_role()
+
+    def _place_startup_role(self) -> None:
+        label = getattr(self, "_startup_role_label", None)
+        combo = getattr(self, "_startup_role_combo", None)
+        if label is None or combo is None:
+            return
+        row = int(getattr(self, "_startup_role_row", 0))
+        body = getattr(self, "_iface_body", None)
+        show = (self.startup_profile_var.get() or "").strip() != STARTUP_PROFILE_NONE
+        if not show:
+            label.grid_remove()
+            combo.grid_remove()
+            if body is not None:
+                body.rowconfigure(row, minsize=0)
+            return
+        if body is not None:
+            body.rowconfigure(row, minsize=MOD_ROW_H)
+        label.grid(row=row, column=0, sticky="w", pady=(0, SETTINGS_SECTION))
+        combo.grid(
+            row=row,
+            column=1,
+            sticky="ew",
+            pady=(0, SETTINGS_SECTION),
+            padx=(MOD_PAD_X, 0),
+        )
+
     def _cmd_iface_create(self) -> None:
         app = self.app
         if hasattr(app, "_cmd_iface_create"):
             app._cmd_iface_create(self._iface_cmd_name(), parent=self)
+
+    def _cmd_iface_create_up(self) -> None:
+        app = self.app
+        if hasattr(app, "_cmd_iface_create_and_up"):
+            app._cmd_iface_create_and_up(self._iface_cmd_name(), parent=self)
 
     def _cmd_iface_up(self) -> None:
         app = self.app
@@ -1703,6 +1789,8 @@ class SettingsDialog(tk.Toplevel):
             listen_only_shared=bool(self.listen_only_var.get()),
             enable_responder=enable_resp,
             responder_module=resp_key,
+            startup_profile=(self.startup_profile_var.get() or "").strip(),
+            startup_role=(self.startup_role_var.get() or "").strip(),
         ).clamp()
         self._close_embed(silent=True)
         self.destroy()
@@ -3016,6 +3104,23 @@ class CanTesterApp(tk.Tk):
         # Hint var retained for settings sync (not shown on main — settings only)
         self.print_hint_var = tk.StringVar()
         self._refresh_print_hint()
+        self._apply_startup_profile()
+
+    def _apply_startup_profile(self) -> None:
+        """Apply the saved launch profile. Saving settings does not touch the open window."""
+        profile = (self.settings.startup_profile or "").strip()
+        role = (self.settings.startup_role or "").strip()
+        if role not in (ROLE_CLIENT, ROLE_WELDER):
+            role = ROLE_WELDER
+        if profile not in (COMBO_MEGMEET_GOO, nbm.COMBO_JASIC_NBM):
+            return
+        slot = (getattr(self, "_combo_slots", None) or {}).get(profile)
+        if isinstance(slot, dict):
+            slot["role"] = role
+        if hasattr(self, "_role_var"):
+            self._role_var.set(role)
+        self.profile_var.set(profile)
+        self._on_profile()
 
     def _update_empty_state(self) -> None:
         kids = self.tree.get_children()
@@ -4601,7 +4706,8 @@ class CanTesterApp(tk.Tk):
             return (
                 "Megmeet - GOO · 模拟焊机\n\n"
                 "看机器人下发，按勾选回帧（0x1FD08063）。\n"
-                "开总线后自动应答。\n"
+                "开总线后自动应答。勾选会立刻进下一帧，不用关自动应答。\n"
+                "寻位成功只跟勾选，机器人寻位位不会自动回这一位。\n"
                 "电弧回放：选一组后，收到起焊（起弧）上升沿才按该组电流下发，落下后恢复。\n"
                 "焊机反馈电流是小端。机器人给定电流仍是大端，和机械臂下发一致。电压仍是大端。"
             )
@@ -5111,6 +5217,42 @@ class CanTesterApp(tk.Tk):
             self._refresh_ifaces()
             self.iface_var.set(name)
             self._refresh_idle_iface_hint()
+
+    def _cmd_iface_create_and_up(
+        self, name: str | None = None, *, parent: tk.Misc | None = None
+    ) -> None:
+        """Create a vcan iface, then bring it up. One confirm for both steps."""
+        dlg = parent or self
+        name = (name or "").strip() or "can0"
+        if name == VIRTUAL_IFACE:
+            messagebox.showinfo(
+                "不适用",
+                f"「{VIRTUAL_IFACE}」是进程内软件回环，无需 ip link。\n"
+                "请改用 can0 / vcan0 等接口名。",
+                parent=dlg,
+            )
+            return
+        steps = [
+            ["modprobe", "vcan"],
+            ["ip", "link", "add", "dev", name, "type", "vcan"],
+            ["ip", "link", "set", name, "up"],
+        ]
+        display = "\n".join(self._format_shell_cmd(s) for s in steps)
+        if not messagebox.askyesno(
+            "确认执行",
+            f"创建并拉起 {name}（type vcan）\n\n将依次执行（非交互 sudo -n）：\n{display}\n\n继续？",
+            parent=dlg,
+        ):
+            self._append_notice(f"已取消：创建并拉起 ({name})")
+            return
+        self._run_ip_system_cmd(steps[0], confirm=False, soft_fail=True, parent=dlg)
+        ok = self._run_ip_system_cmd(steps[1], confirm=False, parent=dlg)
+        if not ok:
+            return
+        self._refresh_ifaces()
+        self.iface_var.set(name)
+        self._refresh_idle_iface_hint()
+        self._run_ip_system_cmd(steps[2], confirm=False, parent=dlg)
 
     def _cmd_iface_up(
         self, name: str | None = None, *, parent: tk.Misc | None = None
@@ -5820,12 +5962,13 @@ class CanTesterApp(tk.Tk):
         mod = self._responder_module
         if mod is None:
             return
-        # Prefer shared planner (row already matched); emit first plan for this row id
+        # Panel checkboxes win over the previous reply. 寻位成功 is not auto-set.
+        self._sync_welder_send_fields()
         plans = plan_reply(mod, self._responder_state, int(row.match_id), bytes(robot_data))
         if not plans:
             return
         plan = plans[0]
-        # plan_reply / on_robot_frame may have auto-set arc_ok / touch_ok — mirror UI.
+        # Auto arc may have moved 起弧成功. Mirror that back; manual bits stay.
         self._sync_signal_vars_from_state()
         self._refresh_arc_status()
         player = getattr(self, "_arc_player", None)

@@ -2,7 +2,19 @@ import json
 import tempfile
 from pathlib import Path
 
-from can_tester.config import AppSettings, load_settings, parse_rx_id_whitelist, save_settings
+from can_tester.config import (
+    STARTUP_PROFILE_JASIC,
+    STARTUP_PROFILE_MEGMEET,
+    STARTUP_PROFILE_NONE,
+    STARTUP_ROLE_CLIENT,
+    STARTUP_ROLE_WELDER,
+    AppSettings,
+    load_settings,
+    parse_rx_id_whitelist,
+    save_settings,
+)
+from can_tester.goo_combo import COMBO_MEGMEET_GOO, ROLE_CLIENT, ROLE_WELDER
+from can_tester.jasic_nbm import COMBO_JASIC_NBM
 
 
 def test_defaults():
@@ -19,6 +31,11 @@ def test_defaults():
     assert s.enable_responder is False
     assert s.responder_module == ""
     assert s.show_self_echo is False
+    assert s.startup_profile == STARTUP_PROFILE_MEGMEET == COMBO_MEGMEET_GOO
+    assert s.startup_role == STARTUP_ROLE_WELDER == ROLE_WELDER
+    assert STARTUP_PROFILE_JASIC == COMBO_JASIC_NBM
+    assert STARTUP_ROLE_CLIENT == ROLE_CLIENT
+    assert STARTUP_PROFILE_NONE == "未选择"
 
 
 def test_clamp_reply_count():
@@ -42,6 +59,8 @@ def test_roundtrip():
             enable_responder=False,
             responder_module="",  # empty → enable off; listen-only can stay
             show_self_echo=True,
+            startup_profile=STARTUP_PROFILE_NONE,
+            startup_role=STARTUP_ROLE_CLIENT,
         )
         save_settings(s, p)
         again = load_settings(p)
@@ -57,6 +76,11 @@ def test_roundtrip():
         assert again.enable_responder is False
         assert again.responder_module == ""
         assert again.show_self_echo is True
+        assert again.startup_profile == STARTUP_PROFILE_NONE
+        assert again.startup_role == STARTUP_ROLE_CLIENT
+        bad = AppSettings(startup_profile="nope", startup_role="nope").clamp()
+        assert bad.startup_profile == STARTUP_PROFILE_MEGMEET
+        assert bad.startup_role == STARTUP_ROLE_WELDER
         # Non-empty responder_module forces enable on and clears listen-only.
         s2 = AppSettings(
             listen_only_shared=True,
@@ -105,6 +129,8 @@ def test_load_settings_defaults_changes_only_true():
         p.write_text("{}\n", encoding="utf-8")
         s = load_settings(p)
         assert s.rx_changes_only is True
+        assert s.startup_profile == STARTUP_PROFILE_MEGMEET
+        assert s.startup_role == STARTUP_ROLE_WELDER
 
 
 if __name__ == "__main__":
