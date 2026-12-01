@@ -235,6 +235,13 @@ CHOICE_NONE = "未选择"
 
 
 
+def _iface_add_already_exists(text: str) -> bool:
+    """ip link add failed because the iface is already there."""
+    raw = text or ""
+    low = raw.lower()
+    return "file exists" in low or "eexist" in low or "已存在" in raw
+
+
 def _truncate_ui_label(text: str, max_len: int = MOD_LABEL_MAX) -> str:
     """Short readable combo label; append … when too long."""
     s = (text or "").strip()
@@ -460,6 +467,9 @@ def _apply_app_style(root: tk.Misc) -> ttk.Style:
     style.configure("Muted.TLabel", background=BG, foreground=SECONDARY_FG, font=FONT_UI)
     style.configure("StatusMuted.TLabel", background=BG, foreground=SECONDARY_FG, font=FONT_UI)
     style.configure("StatusError.TLabel", background=BG, foreground=STATUS_ERR_FG, font=FONT_UI)
+    style.configure("IfaceIdle.TLabel", background=BG, foreground=MUTED_FG, font=FONT_UI)
+    style.configure("IfaceOk.TLabel", background=BG, foreground=SECONDARY_FG, font=FONT_UI)
+    style.configure("IfaceErr.TLabel", background=BG, foreground=STATUS_ERR_FG, font=FONT_UI)
     style.configure("Header.TLabel", background=BG, foreground=SECONDARY_FG, font=FONT_UI)
     style.configure("TLabelframe", background=BG, foreground=SECONDARY_FG, bordercolor=BORDER)
     style.configure("TLabelframe.Label", background=BG, foreground=SECONDARY_FG, font=FONT_UI)
@@ -565,6 +575,35 @@ def _apply_app_style(root: tk.Misc) -> ttk.Style:
             ("disabled", BORDER),
             ("pressed", STATUS_ERR_FG),
             ("active", STATUS_ERR_FG),
+        ],
+    )
+
+    # 口命令主操作：与 SettingsRow 同一行高，蓝底白字
+    style.configure(
+        "SettingsPrimary.TButton",
+        background=PRIMARY_BG,
+        foreground=PRIMARY_FG,
+        bordercolor=PRIMARY_BG,
+        focusthickness=0,
+        padding=(MOD_PAD_X, 6),
+        font=FONT_UI,
+    )
+    style.map(
+        "SettingsPrimary.TButton",
+        background=[
+            ("disabled", PRIMARY_BG_DISABLED),
+            ("pressed", PRIMARY_BG_ACTIVE),
+            ("active", PRIMARY_BG_ACTIVE),
+        ],
+        foreground=[
+            ("disabled", "#F0F4FC"),
+            ("pressed", PRIMARY_FG),
+            ("active", PRIMARY_FG),
+        ],
+        bordercolor=[
+            ("disabled", PRIMARY_BG_DISABLED),
+            ("pressed", PRIMARY_BG_ACTIVE),
+            ("active", PRIMARY_BG_ACTIVE),
         ],
     )
 
@@ -1165,22 +1204,24 @@ class SettingsDialog(tk.Toplevel):
         )
         r += 1
         cmd_btns = ttk.Frame(body)
-        cmd_btns.grid(row=r, column=0, columnspan=2, sticky="w")
-        cmd_btns.rowconfigure(0, minsize=MOD_ROW_H)
+        body.rowconfigure(r, minsize=MOD_ROW_H)
+        cmd_btns.grid(row=r, column=1, sticky="ew", padx=(MOD_PAD_X, 0))
+        left_btns = ttk.Frame(cmd_btns)
+        left_btns.pack(side=tk.LEFT)
         ttk.Button(
-            cmd_btns,
+            left_btns,
             text="创建并拉起",
-            style="SettingsRow.TButton",
+            style="SettingsPrimary.TButton",
             command=self._cmd_iface_create_up,
         ).pack(side=tk.LEFT)
         ttk.Button(
-            cmd_btns,
+            left_btns,
             text="创建",
             style="SettingsRow.TButton",
             command=self._cmd_iface_create,
         ).pack(side=tk.LEFT, padx=(MOD_BTN_GAP, 0))
         ttk.Button(
-            cmd_btns,
+            left_btns,
             text="拉起",
             style="SettingsRow.TButton",
             command=self._cmd_iface_up,
@@ -1188,9 +1229,27 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(
             cmd_btns,
             text="关闭",
-            style="SettingsRow.TButton",
+            style="SettingsRowDanger.TButton",
             command=self._cmd_iface_down,
-        ).pack(side=tk.LEFT, padx=(MOD_BTN_GAP, 0))
+        ).pack(side=tk.RIGHT)
+        r += 1
+        self._iface_feedback_full = "尚未执行"
+        self._iface_feedback_fitting = False
+        self._iface_feedback = ttk.Label(
+            body,
+            text="尚未执行",
+            style="IfaceIdle.TLabel",
+            anchor="w",
+        )
+        body.rowconfigure(r, minsize=20)
+        self._iface_feedback.grid(
+            row=r,
+            column=1,
+            sticky="ew",
+            padx=(MOD_PAD_X, 0),
+            pady=(8, SETTINGS_SECTION),
+        )
+        self._iface_feedback.bind("<Configure>", self._fit_iface_feedback)
         r += 1
         line = tk.Frame(body, bg=BORDER, height=1)
         line.grid_propagate(False)
@@ -1199,7 +1258,7 @@ class SettingsDialog(tk.Toplevel):
             column=0,
             columnspan=2,
             sticky="ew",
-            pady=(SETTINGS_SECTION, SETTINGS_SECTION),
+            pady=(0, SETTINGS_SECTION),
         )
         r += 1
         profile_box = ttk.Combobox(
@@ -1720,25 +1779,84 @@ class SettingsDialog(tk.Toplevel):
             padx=(MOD_PAD_X, 0),
         )
 
+    def _set_iface_feedback(self, kind: str, text: str) -> None:
+        label = getattr(self, "_iface_feedback", None)
+        if label is None:
+            return
+        styles = {
+            "idle": "IfaceIdle.TLabel",
+            "ok": "IfaceOk.TLabel",
+            "err": "IfaceErr.TLabel",
+        }
+        self._iface_feedback_full = text
+        label.configure(style=styles.get(kind, "IfaceIdle.TLabel"))
+        self._fit_iface_feedback()
+
+    def _fit_iface_feedback(self, _event: object | None = None) -> None:
+        label = getattr(self, "_iface_feedback", None)
+        if label is None or getattr(self, "_iface_feedback_fitting", False):
+            return
+        full = getattr(self, "_iface_feedback_full", "") or ""
+        width = int(label.winfo_width() or 0)
+        shown = full
+        if width > 8:
+            measure = tkfont.Font(font=FONT_UI).measure
+            if measure(full) > width:
+                ell = "…"
+                lo, hi = 0, len(full)
+                best = ell
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    candidate = full[:mid].rstrip() + ell
+                    if measure(candidate) <= width:
+                        best = candidate
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                shown = best
+        if label.cget("text") == shown:
+            return
+        self._iface_feedback_fitting = True
+        try:
+            label.configure(text=shown)
+        finally:
+            self._iface_feedback_fitting = False
+
+    def _note_iface_cmd(self, action: str, name: str, ok: bool | None) -> None:
+        if ok is None:
+            return
+        if ok:
+            self._set_iface_feedback("ok", f"已{action} {name}")
+        else:
+            self._set_iface_feedback("err", f"{action} {name} 失败")
+
     def _cmd_iface_create(self) -> None:
         app = self.app
+        name = self._iface_cmd_name()
         if hasattr(app, "_cmd_iface_create"):
-            app._cmd_iface_create(self._iface_cmd_name(), parent=self)
+            ok = app._cmd_iface_create(name, parent=self)
+            self._note_iface_cmd("创建", name, ok)
 
     def _cmd_iface_create_up(self) -> None:
         app = self.app
+        name = self._iface_cmd_name()
         if hasattr(app, "_cmd_iface_create_and_up"):
-            app._cmd_iface_create_and_up(self._iface_cmd_name(), parent=self)
+            ok = app._cmd_iface_create_and_up(name, parent=self)
+            self._note_iface_cmd("创建并拉起", name, ok)
 
     def _cmd_iface_up(self) -> None:
         app = self.app
+        name = self._iface_cmd_name()
         if hasattr(app, "_cmd_iface_up"):
-            app._cmd_iface_up(self._iface_cmd_name(), parent=self)
+            ok = app._cmd_iface_up(name, parent=self)
+            self._note_iface_cmd("拉起", name, ok)
 
     def _cmd_iface_down(self) -> None:
         app = self.app
+        name = self._iface_cmd_name()
         if hasattr(app, "_cmd_iface_down"):
-            app._cmd_iface_down(self._iface_cmd_name(), parent=self)
+            ok = app._cmd_iface_down(name, parent=self)
+            self._note_iface_cmd("关闭", name, ok)
 
     def _on_responder_toggle(self) -> None:
         # Kept for compatibility; enable is combo-driven.
@@ -5104,6 +5222,15 @@ class CanTesterApp(tk.Tk):
             return None
         return name
 
+    def _iface_up_argv(self, name: str) -> tuple[list[str], str]:
+        if self._iface_looks_vcan(name):
+            return ["ip", "link", "set", name, "up"], f"拉起 {name}（vcan，无需 bitrate）"
+        br = (self.baud_var.get() or "125000").strip() or "125000"
+        return (
+            ["ip", "link", "set", name, "up", "type", "can", "bitrate", br],
+            f"拉起 {name}（bitrate {br}）",
+        )
+
     def _iface_looks_vcan(self, name: str) -> bool:
         if name.startswith("vcan"):
             return True
@@ -5132,8 +5259,9 @@ class CanTesterApp(tk.Tk):
         title: str = "",
         confirm: bool = True,
         soft_fail: bool = False,
+        exists_ok: bool = False,
         parent: tk.Misc | None = None,
-    ) -> bool:
+    ) -> bool | None:
         """Optionally confirm, then run with sudo -n. Result → timeline (+ status)."""
         dlg = parent or self
         display = self._format_shell_cmd(argv, with_sudo=True)
@@ -5145,7 +5273,7 @@ class CanTesterApp(tk.Tk):
                 parent=dlg,
             ):
                 self._append_notice(f"已取消：{display}")
-                return False
+                return None
         full = ["sudo", "-n", *argv]
         try:
             proc = subprocess.run(
@@ -5170,6 +5298,7 @@ class CanTesterApp(tk.Tk):
         stdout = (proc.stdout or "").strip()
         stderr = (proc.stderr or "").strip()
         if proc.returncode == 0:
+            self._last_ip_existed = False
             note = f"成功：{display}"
             if stdout:
                 note = f"{note} — {stdout.splitlines()[0][:120]}"
@@ -5177,6 +5306,11 @@ class CanTesterApp(tk.Tk):
             self._set_status_normal(f"已执行：{argv[0]} …")
             return True
         err = stderr or stdout or f"exit {proc.returncode}"
+        if exists_ok and _iface_add_already_exists(err):
+            self._last_ip_existed = True
+            self._append_notice(f"提示：{display} — 接口已在，继续拉起")
+            return True
+        self._last_ip_existed = False
         if soft_fail:
             self._append_notice(f"提示：{display} — {err}（已忽略，继续）")
         else:
@@ -5186,7 +5320,7 @@ class CanTesterApp(tk.Tk):
 
     def _cmd_iface_create(
         self, name: str | None = None, *, parent: tk.Misc | None = None
-    ) -> None:
+    ) -> bool | None:
         """Create virtual CAN iface: always `ip link add … type vcan` (name default can0)."""
         dlg = parent or self
         name = (name or "").strip() or "can0"
@@ -5197,7 +5331,7 @@ class CanTesterApp(tk.Tk):
                 "请改用 can0 / vcan0 等接口名。",
                 parent=dlg,
             )
-            return
+            return None
         # Always type vcan with user-chosen name (default can0); modprobe soft-fail
         steps = [
             ["modprobe", "vcan"],
@@ -5210,17 +5344,18 @@ class CanTesterApp(tk.Tk):
             parent=dlg,
         ):
             self._append_notice(f"已取消：创建 ({name})")
-            return
+            return None
         self._run_ip_system_cmd(steps[0], confirm=False, soft_fail=True, parent=dlg)
         ok = self._run_ip_system_cmd(steps[1], confirm=False, parent=dlg)
         if ok:
             self._refresh_ifaces()
             self.iface_var.set(name)
             self._refresh_idle_iface_hint()
+        return ok
 
     def _cmd_iface_create_and_up(
         self, name: str | None = None, *, parent: tk.Misc | None = None
-    ) -> None:
+    ) -> bool | None:
         """Create a vcan iface, then bring it up. One confirm for both steps."""
         dlg = parent or self
         name = (name or "").strip() or "can0"
@@ -5231,7 +5366,7 @@ class CanTesterApp(tk.Tk):
                 "请改用 can0 / vcan0 等接口名。",
                 parent=dlg,
             )
-            return
+            return None
         steps = [
             ["modprobe", "vcan"],
             ["ip", "link", "add", "dev", name, "type", "vcan"],
@@ -5244,43 +5379,44 @@ class CanTesterApp(tk.Tk):
             parent=dlg,
         ):
             self._append_notice(f"已取消：创建并拉起 ({name})")
-            return
+            return None
         self._run_ip_system_cmd(steps[0], confirm=False, soft_fail=True, parent=dlg)
-        ok = self._run_ip_system_cmd(steps[1], confirm=False, parent=dlg)
+        ok = self._run_ip_system_cmd(
+            steps[1], confirm=False, exists_ok=True, parent=dlg
+        )
         if not ok:
-            return
+            return False
         self._refresh_ifaces()
         self.iface_var.set(name)
         self._refresh_idle_iface_hint()
-        self._run_ip_system_cmd(steps[2], confirm=False, parent=dlg)
+        up_argv = self._iface_up_argv(name)[0] if self._last_ip_existed else steps[2]
+        return self._run_ip_system_cmd(up_argv, confirm=False, parent=dlg)
 
     def _cmd_iface_up(
         self, name: str | None = None, *, parent: tk.Misc | None = None
-    ) -> None:
+    ) -> bool | None:
         dlg = parent or self
         name = self._iface_cmd_target(name, parent=dlg)
         if not name:
-            return
-        if self._iface_looks_vcan(name):
-            argv = ["ip", "link", "set", name, "up"]
-            title = f"拉起 {name}（vcan，无需 bitrate）"
-        else:
-            br = (self.baud_var.get() or "125000").strip() or "125000"
-            argv = ["ip", "link", "set", name, "up", "type", "can", "bitrate", br]
-            title = f"拉起 {name}（bitrate {br}）"
-        if self._run_ip_system_cmd(argv, title=title, parent=dlg):
+            return None
+        argv, title = self._iface_up_argv(name)
+        ok = self._run_ip_system_cmd(argv, title=title, parent=dlg)
+        if ok:
             self._refresh_ifaces()
+        return ok
 
     def _cmd_iface_down(
         self, name: str | None = None, *, parent: tk.Misc | None = None
-    ) -> None:
+    ) -> bool | None:
         dlg = parent or self
         name = self._iface_cmd_target(name, parent=dlg)
         if not name:
-            return
+            return None
         argv = ["ip", "link", "set", name, "down"]
-        if self._run_ip_system_cmd(argv, title=f"关闭接口 {name}", parent=dlg):
+        ok = self._run_ip_system_cmd(argv, title=f"关闭接口 {name}", parent=dlg)
+        if ok:
             self._refresh_ifaces()
+        return ok
 
     def _refresh_ifaces(self) -> None:
 
