@@ -49,3 +49,13 @@
 Gitee 图片链接用 `raw.giteeusercontent.com`。`gitee.com/.../raw/...` 会先返回一段 HTML 跳转，Typora 不跟随，图片就显示不出来。
 
 配置写在本目录 `config.json`（已忽略，不提交）。示例见 `config.example.json`。
+
+## CursorUsage 挂件插件
+
+本目录同时是 `CursorUsage` 挂件的插件目录，不上环，只在 **设置 → 插件 → Git 图床** 里。
+
+- `plugin.json` 写 `"ring": false`：环上不出节点。子页顶部的「启用」开关拉起后台，后台是 `bin\node.exe` 跑 `server.js --no-browser`。
+- 子页里嵌的就是 `http://127.0.0.1:3791/` 这一页，配置、整理、推送都在里面做；端口从 3791 试到 3799，哪个有应答用哪个。
+- 同一时间只能跑一个：独立托盘版占着 3791 时插件后台起不来，先退托盘版。
+- `bin\node.exe` 不进 git，换机后从 Node 安装目录复制一份。设置 → 插件 → 添加，选本目录的 `plugin.json` 即按开发目录接入。
+

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Git 图床</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+      }
+      body {
+        background: #f3f5f8;
+        color: #0f172a;
+        font: 13px/1.5 "Microsoft YaHei", system-ui, sans-serif;
+        display: flex;
+        flex-direction: column;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        flex: none;
+        border-bottom: 1px solid #d8dee9;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #94a3b8;
+        flex: none;
+      }
+      .dot.on {
+        background: #16a34a;
+      }
+      .st {
+        font-weight: 600;
+        flex: none;
+      }
+      .hint {
+        color: #64748b;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      iframe {
+        flex: 1;
+        width: 100%;
+        min-height: 0;
+        border: 0;
+        background: #fff;
+      }
+      iframe.hidden {
+        display: none;
+      }
+      .empty {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        text-align: center;
+        color: #64748b;
+      }
+      .empty.hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <span class="dot" id="dot"></span>
+      <span class="st" id="st">检查中</span>
+      <span class="hint" id="hint">127.0.0.1:3791</span>
+    </div>
+    <div class="empty hidden" id="empty">图床后台没在跑。先在上面打开「启用」，这里会自己回来。</div>
+    <iframe id="page" class="hidden" title="Git 图床"></iframe>
+    <script>
+      const PORTS = [3791, 3792, 3793, 3794, 3795, 3796, 3797, 3798, 3799];
+      const dot = document.getElementById("dot");
+      const st = document.getElementById("st");
+      const hint = document.getElementById("hint");
+      const empty = document.getElementById("empty");
+      const page = document.getElementById("page");
+
+      function probe(port) {
+        return fetch(`http://127.0.0.1:${port}/api/ping`, { cache: "no-store" })
+          .then((res) => (res.ok ? port : 0))
+          .catch(() => 0);
+      }
+
+      async function check() {
+        for (const port of PORTS) {
+          const hit = await probe(port);
+          if (!hit) continue;
+          dot.classList.add("on");
+          st.textContent = "运行中";
+          hint.textContent = `127.0.0.1:${hit}`;
+          if (page.dataset.port !== String(hit)) {
+            page.dataset.port = String(hit);
+            page.src = `http://127.0.0.1:${hit}/`;
+          }
+          page.classList.remove("hidden");
+          empty.classList.add("hidden");
+          return;
+        }
+        dot.classList.remove("on");
+        st.textContent = "未运行";
+        hint.textContent = "上面打开启用后会自动刷新";
+        if (page.dataset.port) {
+          page.dataset.port = "";
+          page.removeAttribute("src");
+        }
+        page.classList.add("hidden");
+        empty.classList.remove("hidden");
+      }
+
+      check();
+      setInterval(check, 5000);
+    </script>
+  </body>
+</html>

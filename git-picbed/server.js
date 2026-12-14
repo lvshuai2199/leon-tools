@@ -9,6 +9,7 @@ const { createService } = require("./lib/service");
 const { scheduleDue } = require("./lib/store");
 
 const DOC_EXTS = new Set([".md", ".markdown", ".html", ".htm"]);
+const NO_BROWSER = process.env.PICBED_NO_BROWSER === "1" || process.argv.includes("--no-browser");
 
 const ROOT = __dirname;
 const PUBLIC = path.resolve(ROOT, "public");
@@ -212,6 +213,18 @@ const MIME = {
 
 async function handle(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/api/ping") {
+    // 挂件插件页靠这个探活，只回一个短应答，不带任何图床数据。
+    const body = '{"ok":true}';
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": Buffer.byteLength(body),
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+    });
+    res.end(body);
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/state") {
     const state = await service.describe();
     send(res, 200, { ...state, job });
@@ -267,7 +280,7 @@ async function handle(req, res) {
 }
 
 function openBrowser(url) {
-  if (process.env.PICBED_NO_BROWSER === "1") return;
+  if (NO_BROWSER) return;
   if (process.platform === "win32") {
     spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
     return;
