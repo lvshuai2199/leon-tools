@@ -16,7 +16,6 @@
 | `can_tester_linux/` | Linux CAN 测试工具 |
 | `cursor-usage-widget/` | Cursor 用量托盘小工具 |
 | `edge-start-hub/` | Edge 起始页扩展 |
-| `git-picbed/` | Git 图床托盘 |
 | `leonpro-dev-hub/` | LeonPro 本地开发托盘/入口 |
 | `local-git/` | 本地 Git 辅助 |
 | `stm32-servo/` | STM32 舵机固件与上位机 |
@@ -42,7 +41,6 @@
 | 源码路径 | Softs 运行目录 |
 |----------|----------------|
 | `cursor-usage-widget/` | `D:\Softs\CursorUsage` |
-| `git-picbed/` | `D:\Softs\git-picbed` |
 | `leonpro-dev-hub/` | 无独立 Softs（`D:\Softs\leonpro-local` 是完整本地栈，不是本托盘） |
 | `stm32-servo/` | `D:\Softs\Servo` |
 | `robot/aubo/` | 无独立 Softs（SDK 与示例在仓库内） |
