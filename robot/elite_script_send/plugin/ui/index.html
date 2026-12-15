@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elite 脚本下发</title>
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="conn">
+      <span class="lbl">IP</span>
+      <input id="inHost" class="ip" spellcheck="false" autocomplete="off">
+      <span class="lbl">:</span>
+      <input id="inPort" class="port" inputmode="numeric" spellcheck="false">
+      <span class="lbl">超时</span>
+      <input id="inTimeout" class="timeout" inputmode="decimal" spellcheck="false">
+      <button id="btnPing" class="btn">测连</button>
+      <button id="btnListen" class="btn primary">监听</button>
+      <button id="btnRecord" class="btn primary">记录</button>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pillArm"><i class="dot"></i><b>机械臂</b><em>未连接</em></span>
+      <span class="pill" id="pillTask"><i class="dot"></i><b>任务</b><em>未知</em></span>
+      <span class="pill" id="pillTraj"><i class="dot"></i><b>轨迹</b><em>0 点</em></span>
+    </div>
+    <button id="btnEstop" class="btn danger estop">急停</button>
+  </header>
+
+  <main>
+    <aside class="col side">
+      <section class="card">
+        <div class="cardhead"><h3>机械臂状态</h3><span class="hint" id="armAge"></span></div>
+        <div class="statusline"><span class="dot" id="armDot"></span><span id="armLink">未连接</span></div>
+        <div class="kv"><span>上电</span><b id="armPower">未知</b><span>松闸</span><b id="armBrake">未知</b></div>
+        <div class="kv"><span>模式</span><b id="armMode">—</b><span class="warn" id="armWarn"></span></div>
+        <div class="kv"><span>任务</span><b id="armTask">未知</b><span class="hint" id="armTaskAt"></span></div>
+        <div class="hint ellipse" id="armTaskReply"></div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead"><h3>电源</h3></div>
+        <div class="grid2">
+          <button class="btn" data-cmd="power_on">上电</button>
+          <button class="btn" data-cmd="power_off">下电</button>
+          <button class="btn" data-cmd="brake">松闸</button>
+          <button class="btn combo" data-cmd="power_on_brake">上电+松闸</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead"><h3>运动</h3></div>
+        <div class="grid2">
+          <button class="btn" data-cmd="play">运行</button>
+          <button class="btn" data-cmd="stop">停止</button>
+          <button class="btn" data-cmd="task">查询</button>
+          <button class="btn" data-cmd="close_popup">清弹窗</button>
+        </div>
+        <label class="check"><input type="checkbox" id="chkAutoClear" checked> 运行前清空轨迹</label>
+      </section>
+
+      <section class="card">
+        <label class="check strong"><input type="checkbox" id="chkScript"> 脚本下发</label>
+        <div id="scriptBox" class="hidden">
+          <textarea id="txtScript" spellcheck="false" placeholder="脚本内容，下发到 30001"></textarea>
+          <div class="row">
+            <button id="btnSendScript" class="btn primary">下发脚本</button>
+            <button id="btnClearScript" class="btn">清空</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="col main">
+      <section class="card posecard">
+        <div class="posegroup">
+          <div class="cardhead"><h3>笛卡尔</h3><button id="btnCopyCart" class="btn mini">复制字符串</button></div>
+          <div class="posegrid" id="gridCart">
+            <div class="cell"><span class="k">X mm</span><b id="px">—</b></div>
+            <div class="cell"><span class="k">Y mm</span><b id="py">—</b></div>
+            <div class="cell"><span class="k">Z mm</span><b id="pz">—</b></div>
+            <div class="cell"><span class="k">Rx °</span><b id="prx">—</b></div>
+            <div class="cell"><span class="k">Ry °</span><b id="pry">—</b></div>
+            <div class="cell"><span class="k">Rz °</span><b id="prz">—</b></div>
+          </div>
+        </div>
+        <div class="posegroup">
+          <div class="cardhead"><h3>关节</h3><button id="btnCopyJoint" class="btn mini">复制字符串</button></div>
+          <div class="posegrid" id="gridJoint">
+            <div class="cell"><span class="k">J1 °</span><b id="j1">—</b></div>
+            <div class="cell"><span class="k">J2 °</span><b id="j2">—</b></div>
+            <div class="cell"><span class="k">J3 °</span><b id="j3">—</b></div>
+            <div class="cell"><span class="k">J4 °</span><b id="j4">—</b></div>
+            <div class="cell"><span class="k">J5 °</span><b id="j5">—</b></div>
+            <div class="cell"><span class="k">J6 °</span><b id="j6">—</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card trajcard">
+        <div class="cardhead">
+          <h3>轨迹</h3>
+          <div class="traj-tools">
+            <label class="check"><input type="checkbox" id="chkDistance"> 按距离记录</label>
+            <input id="inStep" class="step" type="number" min="0.01" max="50" step="0.1">
+            <span class="unit">mm</span>
+            <label class="check"><input type="checkbox" id="chkAxes"> 坐标系</label>
+            <span class="vsep"></span>
+            <button id="btnRecStart" class="btn primary">开始记录</button>
+            <button id="btnRecStop" class="btn warn" disabled>停止记录</button>
+            <button id="btnSaveTraj" class="btn">保存轨迹</button>
+            <button id="btnClearTraj" class="btn">清除</button>
+          </div>
+        </div>
+        <div class="traj-bar">
+          <span class="lbl">轨迹文件</span>
+          <select id="selFileA" class="sel"></select>
+          <button id="btnShowA" class="btn">显示</button>
+          <button id="btnDelA" class="btn" title="删除选中的已保存轨迹（CSV 和 HTML）">删除</button>
+          <label class="check"><input type="checkbox" id="chkCompare"> 对比</label>
+          <span class="hint" id="saveState"></span>
+        </div>
+        <div id="views" class="views">
+          <div class="view" id="paneA">
+            <canvas id="cvA"></canvas>
+            <div class="viewtag" id="tagA">实时轨迹</div>
+          </div>
+          <div class="view hidden" id="paneB">
+            <div class="viewhead">
+              <select id="selFileB" class="sel"></select>
+              <button id="btnShowB" class="btn mini">载入</button>
+              <button id="btnCloseB" class="btn mini">收起</button>
+            </div>
+            <canvas id="cvB"></canvas>
+            <div class="viewtag" id="tagB">对比轨迹</div>
+          </div>
+        </div>
+        <div class="traj-foot">
+          <span id="statA">轨迹 0 点</span>
+          <span id="hoverInfo" class="hover"></span>
+          <span class="hint">左键旋转 · 右键平移 · 滚轮缩放 · 双击复位</span>
+        </div>
+      </section>
+
+      <section class="card logcard">
+        <div class="cardhead"><h3>日志</h3><span class="hint" id="busyTag"></span><button id="btnClearLog" class="btn mini">清空</button></div>
+        <div id="logBox" class="log"></div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="statusbar"><span id="footMsg">就绪</span><span id="footPort" class="hint"></span></footer>
+</div>
+<script src="/ui/app.js"></script>
+</body>
+</html>

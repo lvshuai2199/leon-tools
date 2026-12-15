@@ -1,0 +1,4 @@
+data/
+traces/
+bin/*.exe
+*.log

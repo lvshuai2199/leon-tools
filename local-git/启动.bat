@@ -12,6 +12,6 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo 本机 Git 工具：http://127.0.0.1:3792
-node server.js
+echo 本机 Git 工具（独立窗口）：http://127.0.0.1:3792
+node server.js --app
 if errorlevel 1 pause

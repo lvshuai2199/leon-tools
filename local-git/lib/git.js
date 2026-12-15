@@ -8,6 +8,7 @@ const diff = require("./diff");
 const { layout } = require("./graph");
 const { branchTree, decorateRefs, isRemoteHead, parseTrack } = require("./branches");
 const { branchName, filePath, isInside, message, providerOf, sha, stashRef, toPosix } = require("./paths");
+const { normPath, parseWorktreeList, realOrResolved } = require("./worktrees");
 
 const ASKPASS = path.join(__dirname, "..", "askpass.cmd");
 
@@ -72,6 +73,91 @@ function git(cwd, args, opts = {}) {
   });
 }
 
+function resolveGitDirs(repo) {
+  try {
+    const dotGit = path.join(repo, ".git");
+    const stat = fs.statSync(dotGit);
+    let gitDir = dotGit;
+    let isLinked = false;
+    if (stat.isFile()) {
+      const content = fs.readFileSync(dotGit, "utf8");
+      const m = /^gitdir:\s*(.+)$/im.exec(content);
+      if (!m) return null;
+      gitDir = path.resolve(repo, m[1].trim());
+      isLinked = true;
+    }
+    let commonDir = gitDir;
+    const commonFile = path.join(gitDir, "commondir");
+    if (fs.existsSync(commonFile)) {
+      const rel = fs.readFileSync(commonFile, "utf8").trim();
+      if (rel) commonDir = path.resolve(gitDir, rel);
+    }
+    return { gitDir, commonDir, isLinked };
+  } catch {
+    return null;
+  }
+}
+
+function readConfigRemotes(repo) {
+  const dirs = resolveGitDirs(repo);
+  if (!dirs) return null;
+  const cfgPath = path.join(dirs.commonDir, "config");
+  let text = "";
+  try {
+    text = fs.readFileSync(cfgPath, "utf8");
+  } catch {
+    return null;
+  }
+  if (/^\s*\[include/im.test(text)) return null;
+  const remotes = new Map();
+  let currentRemote = "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      const m = /^\[remote\s+"(.+)"\]$/i.exec(line);
+      if (m) {
+        currentRemote = m[1].replace(/\\(.)/g, "$1");
+        if (!remotes.has(currentRemote)) remotes.set(currentRemote, "");
+      } else {
+        currentRemote = "";
+      }
+      continue;
+    }
+    if (currentRemote) {
+      const u = /^url\s*=\s*(.+)$/i.exec(line);
+      if (u && !remotes.get(currentRemote)) remotes.set(currentRemote, u[1].trim());
+    }
+  }
+  return remotes;
+}
+
+function mightHaveStashes(repo) {
+  const dirs = resolveGitDirs(repo);
+  if (!dirs) return true;
+  if (fs.existsSync(path.join(dirs.commonDir, "reftable"))) return true;
+  if (fs.existsSync(path.join(dirs.commonDir, "refs", "stash"))) return true;
+  if (fs.existsSync(path.join(dirs.commonDir, "logs", "refs", "stash"))) return true;
+  try {
+    const packed = fs.readFileSync(path.join(dirs.commonDir, "packed-refs"), "utf8");
+    if (packed.includes("refs/stash")) return true;
+  } catch {}
+  return false;
+}
+
+function mightHaveLinkedWorktrees(repo) {
+  const dirs = resolveGitDirs(repo);
+  if (!dirs) return true;
+  if (dirs.isLinked) return true;
+  try {
+    const wtDir = path.join(dirs.commonDir, "worktrees");
+    if (!fs.existsSync(wtDir)) return false;
+    return fs.readdirSync(wtDir).length > 0;
+  } catch {
+    return true;
+  }
+}
+
 function authFor(remoteUrl, tokens) {
   const provider = providerOf(remoteUrl);
   if (provider === "github") return { provider, token: tokens.githubToken || "" };
@@ -79,12 +165,18 @@ function authFor(remoteUrl, tokens) {
   return { provider, token: "" };
 }
 
-async function originUrl(repo) {
+async function remoteUrl(repo, remoteName = "origin") {
+  const map = readConfigRemotes(repo);
+  if (map) return map.get(remoteName) || "";
   try {
-    return (await git(repo, ["config", "--get", "remote.origin.url"])).stdout.trim();
+    return (await git(repo, ["config", "--get", `remote.${remoteName}.url`])).stdout.trim();
   } catch {
     return "";
   }
+}
+
+async function originUrl(repo) {
+  return remoteUrl(repo, "origin");
 }
 
 async function currentBranch(repo) {
@@ -197,27 +289,38 @@ async function branches(repo, current) {
     text = (
       await git(repo, [
         "for-each-ref",
-        "--format=%(refname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)",
+        "--format=%(refname)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(objectname)",
         "refs/heads",
         "refs/remotes",
       ])
     ).stdout;
   } catch {
-    text = (await git(repo, ["for-each-ref", "--format=%(refname)%00%00%00%(HEAD)", "refs/heads", "refs/remotes"])).stdout;
+    text = (
+      await git(repo, ["for-each-ref", "--format=%(refname)%00%00%00%(HEAD)%00%(objectname)", "refs/heads", "refs/remotes"])
+    ).stdout;
   }
   const out = [];
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const [ref, upstream, track, head] = line.split("\0");
+    const [ref, upstream, track, head, objectname] = line.split("\0");
     if (!ref) continue;
+    const commitSha = (objectname || "").trim();
     if (ref.startsWith("refs/heads/")) {
       const name = ref.slice("refs/heads/".length);
       const counts = parseTrack(upstream, track);
-      out.push({ name, remote: false, current: head === "*" || name === current, ahead: counts.ahead, behind: counts.behind });
+      out.push({
+        name,
+        remote: false,
+        current: head === "*" || Boolean(current && name === current),
+        upstream: upstream || "",
+        ahead: counts.ahead,
+        behind: counts.behind,
+        sha: commitSha,
+      });
     } else if (ref.startsWith("refs/remotes/")) {
       const name = ref.slice("refs/remotes/".length);
       if (isRemoteHead(name)) continue;
-      out.push({ name, remote: true, current: false, ahead: null, behind: null });
+      out.push({ name, remote: true, current: false, upstream: "", ahead: null, behind: null, sha: commitSha });
     }
   }
   out.sort((a, b) => {
@@ -228,43 +331,65 @@ async function branches(repo, current) {
   return out;
 }
 
-async function tracking(repo) {
-  try {
-    const upstream = (await git(repo, ["rev-parse", "--abbrev-ref", "@{upstream}"])).stdout.trim();
-    const counts = (await git(repo, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])).stdout.trim().split(/\s+/);
-    return { upstream, ahead: Number(counts[0]) || 0, behind: Number(counts[1]) || 0 };
-  } catch {
-    return { upstream: "", ahead: 0, behind: 0 };
-  }
+async function readStatusWithBranch(repo) {
+  const text = (await git(repo, ["status", "--porcelain=v1", "-b", "-uall"])).stdout;
+  const lines = text.split(/\r?\n/);
+  const headLine = lines[0] && lines[0].startsWith("## ") ? lines[0] : "";
+  const header = headLine
+    ? parseStatusHeader(headLine)
+    : { branch: "", upstream: "", ahead: 0, behind: 0, detached: true };
+  const changes = parseStatus(headLine ? lines.slice(1).join("\n") : text);
+  return { ...header, changes };
 }
 
 async function workspace(repo, id) {
-  const branch = await currentBranch(repo);
-  const detached = !branch;
-  const track = detached ? { upstream: "", ahead: 0, behind: 0 } : await tracking(repo);
-  const changes = await readStatus(repo);
-  const branchList = await branches(repo, branch);
+  const [statusInfo, branchList, remotes, stashes, worktrees] = await Promise.all([
+    readStatusWithBranch(repo),
+    branches(repo, ""),
+    listRemotes(repo),
+    listStashes(repo),
+    listWorktrees(repo),
+  ]);
+  const branch = statusInfo.detached ? "" : statusInfo.branch;
+  const detached = statusInfo.detached || !branch;
+  if (!detached && branch) {
+    for (const item of branchList) {
+      if (!item.remote && item.name === branch) item.current = true;
+    }
+  }
+  const activeBranchObj = !detached ? branchList.find((b) => !b.remote && b.name === branch) : null;
+  const upstream = statusInfo.upstream || (activeBranchObj ? activeBranchObj.upstream : "");
+  const ahead = statusInfo.upstream ? statusInfo.ahead : activeBranchObj?.ahead || 0;
+  const behind = statusInfo.upstream ? statusInfo.behind : activeBranchObj?.behind || 0;
+  const normalizedWorktrees = worktrees.map((wt) =>
+    wt.isMain && !wt.branch && !wt.detached && wt.current ? { ...wt, branch, detached } : wt
+  );
   return {
     id,
     branch,
     detached,
-    upstream: track.upstream,
-    ahead: track.ahead,
-    behind: track.behind,
-    dirty: changes.length > 0,
-    changes,
+    upstream,
+    ahead,
+    behind,
+    dirty: statusInfo.changes.length > 0,
+    changes: statusInfo.changes,
     branches: branchList,
     branchTree: branchTree(branchList, { detached, current: branch }),
-    remotes: await listRemotes(repo),
-    stashes: await listStashes(repo),
+    remotes,
+    stashes,
+    worktrees: normalizedWorktrees,
   };
 }
 
 function logArgs(ref, limit) {
   const name = String(ref || "").trim();
+  let scope = ["--all"];
+  if (name === ":local") scope = ["--branches", "HEAD"];
+  else if (name === ":remote") scope = ["--remotes"];
+  else if (name) scope = [name];
   return [
     "log",
-    name ? name : "--all",
+    ...scope,
     "--topo-order",
     "-n",
     String(Number(limit) + 1),
@@ -273,10 +398,12 @@ function logArgs(ref, limit) {
 }
 
 async function log(repo, max = 50, ref = "") {
-  const limit = Math.min(Math.max(Number(max) || 50, 1), 80);
+  const limit = Math.min(Math.max(Number(max) || 50, 1), 500);
   const name = String(ref || "").trim();
   let checked = "";
-  if (name) {
+  if (name === ":local" || name === ":remote") {
+    checked = name;
+  } else if (name) {
     checked = branchName(name);
     if (isRemoteHead(checked)) throw new Error("分支名不对");
   }
@@ -285,7 +412,7 @@ async function log(repo, max = 50, ref = "") {
   try {
     text = (await git(repo, logArgs(checked, limit))).stdout;
   } catch (error) {
-    if (!checked) return { commits: [], graph: [], truncated: false };
+    if (!checked || checked === ":local" || checked === ":remote") return { commits: [], graph: [], truncated: false };
     const detail = scrub(error.message);
     if (/unknown revision|ambiguous argument|bad revision/i.test(detail)) throw new Error("没有这条分支");
     throw new Error(detail || "git 失败");
@@ -514,6 +641,18 @@ async function showFormat(repo, rev, before, after = []) {
   }
 }
 
+async function showCommitFile(repo, shown, wanted) {
+  let patch = await showFormat(repo, shown, [], ["--", wanted]);
+  let truncated = false;
+  if (patch.length > 500000) {
+    patch = patch.slice(0, 500000);
+    truncated = true;
+  }
+  const capped = diff.capFiles(diff.parse(patch), truncated);
+  const detail = capped.files.find((file) => file.path === wanted) || capped.files[0] || null;
+  return { detail, truncated: capped.truncated };
+}
+
 async function diffPage(repo, rev, target, extra) {
   const scope = extra && extra.scope;
   if (scope === "unstaged" || scope === "staged") return scopedDiff(repo, scope, extra.file || "");
@@ -533,38 +672,42 @@ async function diffPage(repo, rev, target, extra) {
       files: capped.files,
     };
   }
-  const shown = (await git(repo, ["rev-parse", sha(rev)])).stdout.trim();
-  const [listedText, statText, parents, onTarget] = await Promise.all([
+  const checkedRev = sha(rev);
+  const shown = /^[0-9a-f]{40}$/i.test(checkedRev)
+    ? checkedRev
+    : (await git(repo, ["rev-parse", checkedRev])).stdout.trim();
+  let requestedFile = "";
+  if (extra && extra.file) {
+    try {
+      requestedFile = filePath(extra.file);
+    } catch {
+      requestedFile = "";
+    }
+  }
+  if (extra && extra.onlyFile && requestedFile) {
+    const { detail, truncated } = await showCommitFile(repo, shown, requestedFile);
+    return { rev: shown, file: requestedFile, detail, truncated };
+  }
+  const [listedText, statText, parents, onTarget, prefetched] = await Promise.all([
     showFormat(repo, shown, ["--name-status", "--numstat"]),
     showFormat(repo, shown, ["--numstat"]),
     parentCount(repo, shown),
     contains(repo, shown, target),
+    requestedFile ? showCommitFile(repo, shown, requestedFile) : Promise.resolve(null),
   ]);
   const listed = parseShowList(listedText);
   const stats = parseShowList(statText).stats;
   for (const [key, value] of listed.stats) stats.set(key, value);
   const files = listed.files;
   applyNumstat(files, stats);
-  let wanted = "";
-  if (extra && extra.file) {
-    try {
-      wanted = filePath(extra.file);
-    } catch {
-      wanted = "";
-    }
-  }
+  let wanted = requestedFile;
   if (wanted && !files.some((file) => file.path === wanted)) wanted = "";
   if (!wanted && files.length) wanted = files[0].path;
   let truncated = false;
   if (wanted) {
-    let patch = await showFormat(repo, shown, [], ["--", wanted]);
-    if (patch.length > 500000) {
-      patch = patch.slice(0, 500000);
-      truncated = true;
-    }
-    const capped = diff.capFiles(diff.parse(patch), truncated);
-    truncated = capped.truncated;
-    const detail = capped.files.find((file) => file.path === wanted) || capped.files[0];
+    const loaded = wanted === requestedFile && prefetched ? prefetched : await showCommitFile(repo, shown, wanted);
+    truncated = loaded.truncated;
+    const detail = loaded.detail;
     const slot = files.find((file) => file.path === wanted);
     if (slot && detail) {
       slot.hunks = detail.hunks;
@@ -585,8 +728,8 @@ async function diffPage(repo, rev, target, extra) {
   };
 }
 
-async function withAuth(repo, tokens, fn) {
-  const url = await originUrl(repo);
+async function withAuth(repo, tokens, fn, remoteName = "origin") {
+  const url = await remoteUrl(repo, remoteName);
   const auth = authFor(url, tokens);
   return fn(auth);
 }
@@ -615,55 +758,84 @@ async function chosenPaths(repo, files, mode) {
   return paths;
 }
 
-async function stageFiles(repo, id, files) {
+async function stageFiles(repo, id, files, options = {}) {
   const paths = await chosenPaths(repo, files, "stage");
   await git(repo, ["add", "--", ...paths]);
-  return done(repo, id, paths.length > 1 ? `已暂存 ${paths.length} 个文件` : `已暂存 ${paths[0]}`);
+  const notice = paths.length > 1 ? `已暂存 ${paths.length} 个文件` : `已暂存 ${paths[0]}`;
+  if (options.changesOnly) return { notice, changes: await readStatus(repo) };
+  return done(repo, id, notice);
 }
 
-async function unstageFiles(repo, id, files) {
+async function unstageFiles(repo, id, files, options = {}) {
   const paths = await chosenPaths(repo, files, "unstage");
   await git(repo, ["restore", "--staged", "--", ...paths]);
-  return done(repo, id, paths.length > 1 ? `已取消暂存 ${paths.length} 个文件` : `已取消暂存 ${paths[0]}`);
+  const notice = paths.length > 1 ? `已取消暂存 ${paths.length} 个文件` : `已取消暂存 ${paths[0]}`;
+  if (options.changesOnly) return { notice, changes: await readStatus(repo) };
+  return done(repo, id, notice);
 }
 
-async function fetch(repo, id, tokens) {
-  await requireOrigin(repo);
-  await withAuth(repo, tokens, (auth) => git(repo, ["fetch", "origin"], { ...auth, timeout: 90000 }));
-  return done(repo, id, "已获取远程更新");
+async function fetch(repo, id, tokens, options = {}) {
+  const all = options.all === true;
+  const prune = options.prune !== false;
+  if (!all) await requireOrigin(repo);
+  const args = ["fetch"];
+  if (prune) args.push("--prune");
+  args.push(all ? "--all" : "origin");
+  await withAuth(repo, tokens, (auth) => git(repo, args, { ...auth, timeout: 90000 }));
+  return done(repo, id, all ? "已获取全部远程更新" : "已获取远程更新");
 }
 
-async function pull(repo, id, tokens) {
+async function pull(repo, id, tokens, options = {}) {
   await assertClean(repo);
   const branch = await assertBranch(repo);
   await requireOrigin(repo);
+  const useRebase = options.rebase === true;
   try {
     await withAuth(repo, tokens, (auth) =>
-      git(repo, ["pull", "--no-rebase", "--no-edit", "origin", branch], { ...auth, timeout: 120000 })
+      git(
+        repo,
+        useRebase ? ["pull", "--rebase", "origin", branch] : ["pull", "--no-rebase", "--no-edit", "origin", branch],
+        { ...auth, timeout: 120000 }
+      )
     );
   } catch (error) {
-    await git(repo, ["merge", "--abort"]).catch(() => {});
-    throw new Error(conflictText("拉取", error.message));
+    await git(repo, [useRebase ? "rebase" : "merge", "--abort"]).catch(() => {});
+    throw new Error(conflictText(useRebase ? "变基拉取" : "拉取", error.message));
   }
-  return done(repo, id, "已拉取");
+  return done(repo, id, useRebase ? "已变基拉取" : "已拉取");
 }
 
 async function push(repo, id, tokens, target = {}) {
-  const branch = await assertBranch(repo);
+  const explicitLocal = String(target.localBranch || "").trim();
+  let sourceBranch = "";
+  let refspec = "";
+  if (explicitLocal) {
+    sourceBranch = branchName(explicitLocal);
+    if (!(await refExists(repo, `refs/heads/${sourceBranch}`))) {
+      throw new Error(`没有本地分支：${sourceBranch}`);
+    }
+  } else {
+    sourceBranch = await assertBranch(repo);
+  }
   const remotes = await listRemotes(repo);
   const remoteName = String(target.remote || "origin").trim();
   if (!remoteName || remoteName.startsWith("-") || !remotes.includes(remoteName)) {
     throw new Error(remoteName === "origin" ? "还没有 origin 远程" : "没有这个远程");
   }
-  const dest = branchName(target.branch || branch);
+  const dest = branchName(target.branch || sourceBranch);
+  refspec = explicitLocal ? `refs/heads/${sourceBranch}:refs/heads/${dest}` : `HEAD:refs/heads/${dest}`;
   try {
-    await withAuth(repo, tokens, (auth) =>
-      git(repo, ["push", "-u", remoteName, `HEAD:refs/heads/${dest}`], { ...auth, timeout: 120000 })
+    await withAuth(
+      repo,
+      tokens,
+      (auth) => git(repo, ["push", "-u", remoteName, refspec], { ...auth, timeout: 120000 }),
+      remoteName
     );
   } catch (error) {
     throw new Error(scrub(error.message, tokens.githubToken || tokens.giteeToken) || "推送被拒绝");
   }
-  return done(repo, id, `已推送到 ${remoteName}/${dest}`);
+  const label = explicitLocal ? `已推送 ${sourceBranch} 到 ${remoteName}/${dest}` : `已推送到 ${remoteName}/${dest}`;
+  return done(repo, id, label);
 }
 
 async function createBranch(repo, id, name) {
@@ -839,6 +1011,10 @@ async function cherryPickPartial(repo, id, rev, target, picks, text) {
 }
 
 async function listRemotes(repo) {
+  const map = readConfigRemotes(repo);
+  if (map) {
+    return [...map.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  }
   try {
     const text = (await git(repo, ["remote"])).stdout;
     return text
@@ -880,6 +1056,7 @@ async function switchTo(repo, name) {
 }
 
 async function listStashes(repo) {
+  if (!mightHaveStashes(repo)) return [];
   let text = "";
   try {
     text = (await git(repo, ["stash", "list", "--format=%gd%x1f%H%x1f%s"])).stdout;
@@ -965,6 +1142,15 @@ async function returnTo(repo, from, fromSha) {
   }
 }
 
+async function createStash(repo, id, note) {
+  const changes = await readStatus(repo);
+  if (!changes.length) throw new Error("工作区是干净的，没有可贮藏的改动");
+  const text = String(note || "").replace(/\r?\n/g, " ").trim();
+  const label = text ? text.slice(0, 120) : `手动贮藏 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+  await git(repo, ["stash", "push", "-u", "-m", label]);
+  return done(repo, id, "已贮藏当前改动");
+}
+
 async function applyStashAction(repo, id, raw) {
   await assertClean(repo);
   const entry = await resolveStash(repo, raw);
@@ -1023,7 +1209,7 @@ async function restoreOne(repo, entry) {
   }
 }
 
-async function restoreFiles(repo, id, files) {
+async function restoreFiles(repo, id, files, options = {}) {
   if (!files || !files.length) throw new Error("先选择要回滚的文件");
   const entries = await statusEntries(repo);
   const picked = [];
@@ -1038,7 +1224,9 @@ async function restoreFiles(repo, id, files) {
     picked.push(entry);
   }
   for (const entry of picked) await restoreOne(repo, entry);
-  return done(repo, id, picked.length > 1 ? `已回滚 ${picked.length} 个文件` : `已回滚 ${picked[0].path}`);
+  const notice = picked.length > 1 ? `已回滚 ${picked.length} 个文件` : `已回滚 ${picked[0].path}`;
+  if (options.changesOnly) return { notice, changes: await readStatus(repo) };
+  return done(repo, id, notice);
 }
 
 async function applyReversePatch(repo, rel, patchText) {
@@ -1074,7 +1262,7 @@ async function applyReversePatch(repo, rel, patchText) {
   }
 }
 
-async function restoreHunk(repo, id, file, index) {
+async function restoreHunk(repo, id, file, index, options = {}) {
   const rel = filePath(file);
   const hunk = Number(index);
   if (!Number.isInteger(hunk) || hunk < 0) throw new Error("没有这段差异");
@@ -1083,7 +1271,9 @@ async function restoreHunk(repo, id, file, index) {
   const patchText = diff.select(await unstagedPatch(repo), [{ file: rel, index: hunk }]);
   if (!patchText.trim()) throw new Error("没有这段差异");
   await applyReversePatch(repo, rel, patchText);
-  return done(repo, id, `已回滚 ${rel} 的一个 hunk`);
+  const notice = `已回滚 ${rel} 的一个 hunk`;
+  if (options.changesOnly) return { notice, changes: await readStatus(repo) };
+  return done(repo, id, notice);
 }
 
 async function requireOrigin(repo) {
@@ -1536,21 +1726,144 @@ async function cloneRepo(parent, remote, tokens) {
   return folder;
 }
 
+async function listWorktrees(repo) {
+  if (!mightHaveLinkedWorktrees(repo)) {
+    const real = realOrResolved(repo);
+    return [
+      {
+        path: real,
+        head: "",
+        branch: "",
+        detached: false,
+        bare: false,
+        locked: false,
+        lockReason: "",
+        prunable: false,
+        pruneReason: "",
+        isMain: true,
+        name: path.basename(real),
+        current: true,
+      },
+    ];
+  }
+  try {
+    const out = (await git(repo, ["worktree", "list", "--porcelain"])).stdout;
+    const here = normPath(realOrResolved(repo));
+    return parseWorktreeList(out).map((item) => {
+      const real = realOrResolved(item.path);
+      return {
+        ...item,
+        path: real,
+        name: path.basename(real),
+        current: normPath(real) === here,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function addWorktree(repo, destDir, options = {}) {
+  const createBranch = options.createBranch === true;
+  const branch = branchName(options.branch);
+  if (fs.existsSync(destDir)) throw new Error("这个 Worktree 目录已经存在");
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  const args = ["worktree", "add"];
+  if (createBranch) {
+    args.push("-b", branch, destDir);
+    const base = String(options.baseRef || "").trim();
+    if (base) {
+      if (/^[0-9a-f]{7,40}$/i.test(base)) args.push(sha(base));
+      else args.push(branchName(base));
+    }
+  } else {
+    args.push(destDir, branch);
+  }
+  await git(repo, args, { timeout: 90000 });
+  return destDir;
+}
+
+async function removeWorktree(repo, targetDir, options = {}) {
+  const target = normPath(realOrResolved(targetDir));
+  const list = await listWorktrees(repo);
+  const found = list.find((item) => normPath(item.path) === target);
+  if (!found) throw new Error("找不到这个 Worktree");
+  if (found.isMain) throw new Error("主仓库不能作为 Worktree 删除");
+  const args = ["worktree", "remove"];
+  if (options.force === true) args.push("--force");
+  args.push(found.path);
+  await git(repo, args, { timeout: 60000 });
+  return found;
+}
+
+async function pruneWorktrees(repo) {
+  await git(repo, ["worktree", "prune"]);
+}
+
+function parseStatusHeader(line) {
+  const text = String(line || "").replace(/^##\s*/, "").trim();
+  if (!text || text.startsWith("HEAD (no branch)")) {
+    return { branch: "", upstream: "", ahead: 0, behind: 0, detached: true };
+  }
+  const unborn = /^No commits yet on\s+(.+)$/i.exec(text) || /^Initial commit on\s+(.+)$/i.exec(text);
+  if (unborn) {
+    return { branch: unborn[1].trim(), upstream: "", ahead: 0, behind: 0, detached: false };
+  }
+  let headPart = text;
+  let trackPart = "";
+  const bracket = /^(.*?)\s+\[([^\]]+)\]$/.exec(text);
+  if (bracket) {
+    headPart = bracket[1];
+    trackPart = bracket[2];
+  }
+  const dots = headPart.indexOf("...");
+  const branch = dots === -1 ? headPart.trim() : headPart.slice(0, dots).trim();
+  const upstream = dots === -1 ? "" : headPart.slice(dots + 3).trim();
+  const aheadMatch = /ahead\s+(\d+)/i.exec(trackPart);
+  const behindMatch = /behind\s+(\d+)/i.exec(trackPart);
+  return {
+    branch,
+    upstream,
+    ahead: aheadMatch ? Number(aheadMatch[1]) : 0,
+    behind: behindMatch ? Number(behindMatch[1]) : 0,
+    detached: false,
+  };
+}
+
 async function describe(repo) {
   let branch = "";
   let remote = "";
+  let upstream = "";
+  let ahead = 0;
+  let behind = 0;
+  let dirtyCount = 0;
+  let detached = false;
   try {
-    branch = await currentBranch(repo);
+    const [statusRes, url] = await Promise.all([
+      git(repo, ["status", "--porcelain=v1", "-b"], { timeout: 15000 }),
+      originUrl(repo),
+    ]);
+    remote = providerOf(url);
+    const lines = statusRes.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+    if (lines.length && lines[0].startsWith("## ")) {
+      const info = parseStatusHeader(lines[0]);
+      branch = info.branch;
+      upstream = info.upstream;
+      ahead = info.ahead;
+      behind = info.behind;
+      detached = info.detached;
+      dirtyCount = lines.length - 1;
+    } else {
+      dirtyCount = lines.length;
+    }
     if (!branch) {
       const head = (await git(repo, ["rev-parse", "--short", "HEAD"])).stdout.trim();
       branch = head;
     }
-    remote = providerOf(await originUrl(repo));
-    if (remote === "ssh") remote = "ssh";
   } catch {
     branch = "";
   }
-  return { branch, remote };
+  return { branch, remote, upstream, ahead, behind, dirtyCount, detached };
 }
 
 module.exports = {
@@ -1585,9 +1898,14 @@ module.exports = {
   restoreFiles,
   restoreHunk,
   applyReversePatch,
+  createStash,
   applyStashAction,
   dropStash,
   showStash,
+  listWorktrees,
+  addWorktree,
+  removeWorktree,
+  pruneWorktrees,
   cloneRepo,
   describe,
   originUrl,

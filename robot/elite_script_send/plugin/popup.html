@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elite 脚本下发</title>
+<style>
+  html,body{height:100%;margin:0;background:#0B111D;color:#E2E8F0;
+    font-family:"Microsoft YaHei","Segoe UI",sans-serif}
+  .wrap{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;padding:24px;text-align:center}
+  .spin{width:34px;height:34px;border-radius:50%;border:3px solid #243044;border-top-color:#60A5FA;animation:r .9s linear infinite}
+  @keyframes r{to{transform:rotate(360deg)}}
+  #msg{font-size:14px;font-weight:600}
+  #hint{font-size:12px;color:#94A3B8;max-width:520px;line-height:1.7}
+  button{height:30px;padding:0 14px;border-radius:7px;border:1px solid #334155;background:#111A2B;color:#E2E8F0;cursor:pointer}
+  button:hover{border-color:#60A5FA;color:#93C5FD}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="spin" id="spin"></div>
+  <div id="msg">正在启动插件后台…</div>
+  <div id="hint">页面由插件自带的本机服务提供；第一次启动要等一下。</div>
+  <button id="btnRetry" class="hidden" style="display:none">重试</button>
+</div>
+<script>
+(function(){
+  var PORTS = [];
+  for (var p = 17801; p <= 17824; p++) PORTS.push(p);
+  var msg = document.getElementById('msg');
+  var hint = document.getElementById('hint');
+  var retry = document.getElementById('btnRetry');
+  var blindTried = false;
+
+  function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+
+  function probe(port){
+    return new Promise(function(resolve){
+      var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = setTimeout(function(){ if (ctl) ctl.abort(); resolve(false); }, 260);
+      fetch('http://127.0.0.1:' + port + '/api/ping', {
+        cache: 'no-store',
+        signal: ctl ? ctl.signal : undefined
+      }).then(function(r){
+        clearTimeout(timer);
+        if (!r.ok) { resolve(false); return; }
+        return r.json().then(function(j){
+          if (j && j.app === 'elite-script-send') {
+            location.replace('http://127.0.0.1:' + port + '/');
+            resolve(true);
+          } else resolve(false);
+        }).catch(function(){ resolve(false); });
+      }).catch(function(){ clearTimeout(timer); resolve(false); });
+    });
+  }
+
+  async function round(){
+    for (var i = 0; i < PORTS.length; i++) {
+      if (await probe(PORTS[i])) return true;
+    }
+    return false;
+  }
+
+  async function run(){
+    retry.style.display = 'none';
+    msg.textContent = '正在启动插件后台…';
+    hint.textContent = '页面由插件自带的本机服务提供；第一次启动会慢几秒。';
+    for (var i = 0; i < 40; i++) {
+      if (await round()) return;
+      if (i === 2) hint.textContent = '后台还没响应，继续等待…';
+      if (i === 8) hint.textContent = '仍没有响应。确认插件目录下的 bin\\EliteScriptSend.exe 存在，或点重试。';
+      if (i === 10 && !blindTried) {
+        // 个别环境会拦 https 页面访问本机 http：直接跳默认端口兜底
+        blindTried = true;
+        location.replace('http://127.0.0.1:17801/');
+        return;
+      }
+      await sleep(600);
+    }
+    document.getElementById('spin').style.display = 'none';
+    msg.textContent = '插件后台没有启动';
+    hint.textContent = 'bin\\EliteScriptSend.exe 可能需要重新打包，或端口被占用。关掉插件再打开试试。';
+    retry.style.display = 'inline-block';
+  }
+
+  retry.addEventListener('click', run);
+  run();
+})();
+</script>
+</body>
+</html>

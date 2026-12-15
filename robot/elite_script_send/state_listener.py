@@ -15,6 +15,7 @@ import math
 import struct
 
 MESSAGE_TYPE_ROBOT_STATE = 16
+SUB_ROBOT_MODE = 0
 SUB_JOINT_DATA = 1
 SUB_CARTESIAN_INFO = 4
 JOINT_COUNT = 6
@@ -35,13 +36,26 @@ def parse_robot_state(packet):
         return None
     joints = None
     cart = None
+    robot = None
     offset = 5
     while offset + 5 <= size:
         sub_len, sub_type = struct.unpack_from(">iB", packet, offset)
         if sub_len < 5 or offset + sub_len > size:
             break
         payload = packet[offset + 5 : offset + sub_len]
-        if sub_type == SUB_JOINT_DATA and len(payload) >= JOINT_STRIDE * JOINT_COUNT:
+        if sub_type == SUB_ROBOT_MODE and len(payload) >= 44:
+            robot = {
+                "timestamp": struct.unpack_from(">Q", payload, 0)[0],
+                "power_on": bool(payload[10]),
+                "emergency_stopped": bool(payload[11]),
+                "protective_stopped": bool(payload[12]),
+                "program_running": bool(payload[13]),
+                "program_paused": bool(payload[14]),
+                "mode": payload[15],
+                "control_mode": payload[16],
+                "alarm": bool(payload[42]) if len(payload) >= 43 else None,
+            }
+        elif sub_type == SUB_JOINT_DATA and len(payload) >= JOINT_STRIDE * JOINT_COUNT:
             joints = tuple(
                 struct.unpack_from(">d", payload, i * JOINT_STRIDE)[0]
                 for i in range(JOINT_COUNT)
@@ -49,9 +63,9 @@ def parse_robot_state(packet):
         elif sub_type == SUB_CARTESIAN_INFO and len(payload) >= 48:
             cart = struct.unpack_from(">6d", payload)
         offset += sub_len
-    if joints is None and cart is None:
+    if joints is None and cart is None and robot is None:
         return None
-    return {"joints_rad": joints, "cart_m_rad": cart}
+    return {"joints_rad": joints, "cart_m_rad": cart, "robot": robot}
 
 
 def format_pose(parsed):

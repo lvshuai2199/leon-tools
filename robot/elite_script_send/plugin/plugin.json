@@ -1,0 +1,16 @@
+{
+  "name": "Elite脚本下发",
+  "id": "elite-script-send",
+  "version": "1.0.0",
+  "icon": "icon.png",
+  "popup": "popup.html",
+  "window": {
+    "width": 1280,
+    "height": 840
+  },
+  "functions": ["机械臂/任务状态", "电源/运动", "脚本下发", "轨迹记录/对比"],
+  "daemon": {
+    "exe": "bin/EliteScriptSend.exe",
+    "restart": true
+  }
+}
