@@ -221,7 +221,10 @@ function parseStatus(text) {
 }
 
 function isConflict(change) {
-  return Boolean(change) && (change.index === "U" || change.worktree === "U");
+  if (!change) return false;
+  const x = change.index || "";
+  const y = change.worktree || "";
+  return x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D");
 }
 
 function isStaged(change) {
@@ -342,6 +345,17 @@ async function readStatusWithBranch(repo) {
   return { ...header, changes };
 }
 
+function readMergeState(repo) {
+  const { gitDir } = resolveGitDirs(repo);
+  const mergeHeadPath = path.join(gitDir, "MERGE_HEAD");
+  if (!fs.existsSync(mergeHeadPath)) return { merging: false, mergeMessage: "" };
+  let mergeMessage = "";
+  try {
+    mergeMessage = fs.readFileSync(path.join(gitDir, "MERGE_MSG"), "utf8").trim();
+  } catch {}
+  return { merging: true, mergeMessage };
+}
+
 async function workspace(repo, id) {
   const [statusInfo, branchList, remotes, stashes, worktrees] = await Promise.all([
     readStatusWithBranch(repo),
@@ -350,6 +364,7 @@ async function workspace(repo, id) {
     listStashes(repo),
     listWorktrees(repo),
   ]);
+  const mergeState = readMergeState(repo);
   const branch = statusInfo.detached ? "" : statusInfo.branch;
   const detached = statusInfo.detached || !branch;
   if (!detached && branch) {
@@ -364,6 +379,7 @@ async function workspace(repo, id) {
   const normalizedWorktrees = worktrees.map((wt) =>
     wt.isMain && !wt.branch && !wt.detached && wt.current ? { ...wt, branch, detached } : wt
   );
+  const conflictCount = statusInfo.changes.filter(isConflict).length;
   return {
     id,
     branch,
@@ -372,6 +388,9 @@ async function workspace(repo, id) {
     ahead,
     behind,
     dirty: statusInfo.changes.length > 0,
+    merging: mergeState.merging,
+    mergeMessage: mergeState.mergeMessage,
+    conflictCount,
     changes: statusInfo.changes,
     branches: branchList,
     branchTree: branchTree(branchList, { detached, current: branch }),
@@ -931,7 +950,159 @@ async function renameBranch(repo, id, from, to) {
   return done(repo, id, `已把 ${oldName} 改成 ${newName}`);
 }
 
-async function merge(repo, id, branch) {
+function parseConflictBlocks(text) {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const blocks = [];
+  let common = [];
+  let i = 0;
+  let id = 0;
+  let hasMarkers = false;
+
+  const flushCommon = () => {
+    if (common.length) {
+      blocks.push({ kind: "common", lines: common });
+      common = [];
+    }
+  };
+
+  while (i < lines.length) {
+    if (lines[i].startsWith("<<<<<<<")) {
+      const oursHead = lines[i].slice(7).trim();
+      const ours = [];
+      const theirs = [];
+      let mode = "ours";
+      let j = i + 1;
+      let closed = false;
+      let theirsHead = "";
+      while (j < lines.length) {
+        const line = lines[j];
+        if (line.startsWith("|||||||") && mode === "ours") {
+          mode = "base";
+        } else if (line.startsWith("=======") && (mode === "ours" || mode === "base")) {
+          mode = "theirs";
+        } else if (line.startsWith(">>>>>>>") && mode === "theirs") {
+          theirsHead = line.slice(7).trim();
+          closed = true;
+          break;
+        } else if (mode === "ours") {
+          ours.push(line);
+        } else if (mode === "theirs") {
+          theirs.push(line);
+        }
+        j += 1;
+      }
+      if (closed) {
+        hasMarkers = true;
+        flushCommon();
+        blocks.push({ kind: "conflict", id: id++, oursHead, theirsHead, ours, theirs });
+        i = j + 1;
+        continue;
+      }
+    }
+    common.push(lines[i]);
+    i += 1;
+  }
+  flushCommon();
+  return { eol, hasMarkers, blocks };
+}
+
+async function conflictDetail(repo, rel) {
+  const fileRel = filePath(rel);
+  const changes = await readStatus(repo);
+  const entry = changes.find((item) => item.path === fileRel);
+  if (!entry || !isConflict(entry)) throw new Error(`这个文件当前没有冲突：${fileRel}`);
+  const code = `${entry.index}${entry.worktree}`;
+  const oursDeleted = code === "DU" || code === "DD";
+  const theirsDeleted = code === "UD" || code === "DD";
+  const abs = insideRepo(repo, fileRel);
+  let buf = null;
+  try {
+    buf = fs.readFileSync(abs);
+  } catch {
+    buf = null;
+  }
+  const binary = Boolean(buf && buf.includes(0));
+  const text = !buf || binary ? "" : buf.toString("utf8");
+  const parsed = !buf || binary ? { eol: "\n", hasMarkers: false, blocks: [] } : parseConflictBlocks(text);
+  return {
+    path: fileRel,
+    code,
+    oursDeleted,
+    theirsDeleted,
+    exists: Boolean(buf),
+    binary,
+    content: text,
+    eol: parsed.eol,
+    hasMarkers: parsed.hasMarkers,
+    blocks: parsed.blocks,
+  };
+}
+
+async function resolveConflict(repo, id, rel, options = {}) {
+  const fileRel = filePath(rel);
+  const changes = await readStatus(repo);
+  const entry = changes.find((item) => item.path === fileRel);
+  if (!entry || !isConflict(entry)) throw new Error(`这个文件当前没有冲突：${fileRel}`);
+  const code = `${entry.index}${entry.worktree}`;
+  const mode = String(options.mode || "").trim();
+
+  if (mode === "ours") {
+    if (code === "DU" || code === "DD") {
+      await git(repo, ["rm", "-f", "--", fileRel]);
+    } else {
+      await git(repo, ["checkout", "--ours", "--", fileRel]);
+      await git(repo, ["add", "--", fileRel]);
+    }
+    return done(repo, id, `已保留当前分支版本：${fileRel}`);
+  }
+  if (mode === "theirs") {
+    if (code === "UD" || code === "DD") {
+      await git(repo, ["rm", "-f", "--", fileRel]);
+    } else {
+      await git(repo, ["checkout", "--theirs", "--", fileRel]);
+      await git(repo, ["add", "--", fileRel]);
+    }
+    return done(repo, id, `已采用合入分支版本：${fileRel}`);
+  }
+  if (mode === "delete") {
+    await git(repo, ["rm", "-f", "--", fileRel]);
+    return done(repo, id, `已删除冲突文件：${fileRel}`);
+  }
+  if (mode === "content") {
+    const text = String(options.content ?? "");
+    const hasLeftover = /^(<<<<<<< |=======$|>>>>>>> )/m.test(text.replace(/\r\n/g, "\n"));
+    if (hasLeftover && !options.allowMarkers) {
+      throw new Error("文件中仍有未处理的冲突标记（<<<<<<< / ======= / >>>>>>>）");
+    }
+    const abs = insideRepo(repo, fileRel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, text, "utf8");
+    await git(repo, ["add", "--", fileRel]);
+    return done(repo, id, `已解决冲突并暂存：${fileRel}`);
+  }
+  throw new Error("未知的冲突解决方式");
+}
+
+async function mergeAbort(repo, id) {
+  if (!readMergeState(repo).merging) throw new Error("当前没有进行中的合并");
+  await git(repo, ["merge", "--abort"]).catch(() => git(repo, ["reset", "--merge"]));
+  return done(repo, id, "已取消合并并恢复原状");
+}
+
+async function mergeContinue(repo, id, rawMessage) {
+  const mergeState = readMergeState(repo);
+  if (!mergeState.merging) throw new Error("当前没有进行中的合并");
+  const changes = await readStatus(repo);
+  const left = changes.filter(isConflict);
+  if (left.length) throw new Error(`还有 ${left.length} 个冲突文件未解决，请先解决全部冲突`);
+  const text = String(rawMessage || "").trim() || mergeState.mergeMessage || "Merge branch";
+  await git(repo, ["commit", "-m", message(text)]);
+  return done(repo, id, "已完成合并提交");
+}
+
+async function merge(repo, id, branch, options = {}) {
   const name = branchName(branch);
   await assertClean(repo);
   const current = await assertBranch(repo);
@@ -939,6 +1110,17 @@ async function merge(repo, id, branch) {
   try {
     await git(repo, ["merge", "--no-edit", name]);
   } catch (error) {
+    if (options.keepConflicts && readMergeState(repo).merging) {
+      const ws = await workspace(repo, id);
+      const count = ws.conflictCount || 0;
+      if (count > 0) {
+        return {
+          conflict: true,
+          notice: `合并产生 ${count} 个冲突文件，请在工作区逐个解决后完成合并`,
+          workspace: ws,
+        };
+      }
+    }
     await git(repo, ["merge", "--abort"]).catch(() => git(repo, ["reset", "--hard", "HEAD"]));
     throw new Error(conflictText("合并", error.message));
   }
@@ -1888,6 +2070,11 @@ module.exports = {
   deleteBranch,
   renameBranch,
   merge,
+  mergeAbort,
+  mergeContinue,
+  conflictDetail,
+  resolveConflict,
+  parseConflictBlocks,
   rebase,
   rebaseFrom,
   historyRange,

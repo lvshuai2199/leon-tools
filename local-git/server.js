@@ -121,8 +121,21 @@ async function route(req, res) {
     data = await service.deleteBranch(repo, body.name, body.force === true);
   } else if (req.method === "POST" && url.pathname === "/api/rename-branch") {
     data = await service.renameBranch(repo, body.from, body.to);
-  } else if (req.method === "POST" && url.pathname === "/api/merge") data = await service.merge(repo, body.branch);
-  else if (req.method === "POST" && url.pathname === "/api/rebase") data = await service.rebase(repo, body.onto);
+  } else if (req.method === "POST" && url.pathname === "/api/merge") {
+    data = await service.merge(repo, body.branch, { keepConflicts: body.keepConflicts === true });
+  } else if (req.method === "POST" && url.pathname === "/api/merge/abort") {
+    data = await service.mergeAbort(repo);
+  } else if (req.method === "POST" && url.pathname === "/api/merge/continue") {
+    data = await service.mergeContinue(repo, body.message);
+  } else if (req.method === "GET" && url.pathname === "/api/conflict") {
+    data = await service.conflict(repo, url.searchParams.get("file") || "");
+  } else if (req.method === "POST" && url.pathname === "/api/conflict/resolve") {
+    data = await service.resolveConflict(repo, body.file, {
+      mode: body.mode,
+      content: body.content,
+      allowMarkers: body.allowMarkers === true,
+    });
+  } else if (req.method === "POST" && url.pathname === "/api/rebase") data = await service.rebase(repo, body.onto);
   else if (req.method === "POST" && url.pathname === "/api/rebase-from") {
     data = await service.rebaseFrom(repo, body.sha, body.onto);
   } else if (req.method === "GET" && url.pathname === "/api/history-range") {

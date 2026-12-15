@@ -18,6 +18,9 @@ const state = {
   target: "",
   picks: {},
   fileSide: "",
+  selectedFiles: [],
+  selectedSide: "",
+  anchorFile: "",
   message: "",
   busy: "",
   busyText: "",
@@ -30,6 +33,10 @@ const state = {
   stashDiff: null,
   stashError: "",
   preferStash: false,
+  conflictData: null,
+  conflictChoices: {},
+  conflictEditMode: false,
+  conflictDraft: "",
 };
 
 const LETTER = { M: "修改", A: "新增", D: "删除", R: "重命名", C: "复制", U: "冲突", "?": "未跟踪" };
@@ -40,6 +47,7 @@ const ICONS = {
   pull: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v9M4.5 7.5 8 11l3.5-3.5M2.5 13.5h11"/></svg>`,
   push: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13.5v-9M4.5 8 8 4.5 11.5 8M2.5 2.5h11"/></svg>`,
   branch: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="11.5" cy="5.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><path d="M4.5 5.3v5.4M11.5 7.3c0 2.7-7 1.8-7 4"/></svg>`,
+  merge: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="10.5" r="1.8"/><path d="M4.5 5.3v5.4M4.5 5.3c0 3 7 1.2 7 3.4"/></svg>`,
   worktree: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/><path d="M4.5 7v4h4.5"/></svg>`,
   refresh: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>`,
   folder: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.1A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8Z"/></svg>`,
@@ -53,7 +61,10 @@ function esc(value) {
 }
 
 function isConflict(change) {
-  return Boolean(change) && (change.index === "U" || change.worktree === "U");
+  if (!change) return false;
+  const x = change.index || "";
+  const y = change.worktree || "";
+  return x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D");
 }
 
 function isStaged(change) {
@@ -94,6 +105,19 @@ function pathBits(filePath) {
 
 function stagedCount() {
   return (state.ws?.changes || []).filter(isStaged).length;
+}
+
+function filesOnSide(side) {
+  const list = state.ws?.changes || [];
+  if (side === "conflict") return list.filter(isConflict);
+  if (side === "staged") return list.filter(isStaged);
+  return list.filter((c) => isUnstaged(c) && !isConflict(c));
+}
+
+function selectedFilesFor(side) {
+  if (state.selectedSide !== side || !state.selectedFiles.length) return [];
+  const valid = new Set(filesOnSide(side).map((c) => c.path));
+  return state.selectedFiles.filter((p) => valid.has(p));
 }
 
 function pickKey(file, index) {
@@ -252,6 +276,13 @@ function reconcileRepoState() {
   if (!current) {
     state.file = "";
     state.fileSide = "";
+    state.conflictData = null;
+  } else if (isConflict(current)) {
+    state.fileSide = "conflict";
+  } else if (state.fileSide === "conflict") {
+    state.fileSide = isStaged(current) ? "staged" : isUnstaged(current) ? "unstaged" : "";
+    state.conflictData = null;
+    if (!state.fileSide) state.file = "";
   } else if (state.fileSide === "staged" && !isStaged(current)) {
     state.fileSide = isUnstaged(current) ? "unstaged" : "";
     if (!state.fileSide) state.file = "";
@@ -260,6 +291,19 @@ function reconcileRepoState() {
     if (!state.fileSide) state.file = "";
   } else if (!state.fileSide) {
     state.fileSide = isUnstaged(current) ? "unstaged" : "staged";
+  }
+  if (state.ws.merging && !state.message.trim() && state.ws.mergeMessage) {
+    state.message = state.ws.mergeMessage;
+  }
+  if (state.selectedSide) {
+    const valid = new Set(filesOnSide(state.selectedSide).map((c) => c.path));
+    state.selectedFiles = (state.selectedFiles || []).filter((p) => valid.has(p));
+    if (!state.selectedFiles.length) {
+      state.selectedSide = "";
+      state.anchorFile = "";
+    } else if (!valid.has(state.anchorFile)) {
+      state.anchorFile = state.selectedFiles[0];
+    }
   }
   if (state.stashId && !(state.ws.stashes || []).some((stash) => stash.id === state.stashId)) {
     state.stashId = "";
@@ -361,16 +405,35 @@ async function loadDiff(opts = {}) {
   }
   if (state.tab === "changes") {
     if (!state.file) {
-      const first = (state.ws?.changes || []).find(isUnstaged) || (state.ws?.changes || []).find(isStaged);
+      const first =
+        (state.ws?.changes || []).find(isConflict) ||
+        (state.ws?.changes || []).find((c) => isUnstaged(c) && !isConflict(c)) ||
+        (state.ws?.changes || []).find(isStaged);
       if (first) {
         state.file = first.path;
-        state.fileSide = isUnstaged(first) ? "unstaged" : "staged";
+        state.fileSide = isConflict(first) ? "conflict" : isUnstaged(first) ? "unstaged" : "staged";
       } else {
         if (seq !== diffSeq) return;
         state.diff = null;
+        state.conflictData = null;
         return;
       }
     }
+    const cur = (state.ws?.changes || []).find((c) => c.path === state.file);
+    if (isConflict(cur) || state.fileSide === "conflict") {
+      const data = await api(`/api/conflict?repo=${encodeURIComponent(repoId)}&file=${encodeURIComponent(state.file)}`);
+      if (seq !== diffSeq || state.repo !== repoId) return;
+      const sameFile = state.conflictData && state.conflictData.path === data.path;
+      state.conflictData = data;
+      state.diff = null;
+      if (!sameFile) {
+        state.conflictChoices = {};
+        state.conflictEditMode = false;
+        state.conflictDraft = data.content || "";
+      }
+      return;
+    }
+    state.conflictData = null;
     const scope = state.fileSide === "staged" ? "staged" : "unstaged";
     const data = await api(`/api/diff?repo=${encodeURIComponent(repoId)}&scope=${scope}&file=${encodeURIComponent(state.file)}`);
     if (seq !== diffSeq || state.repo !== repoId) return;
@@ -524,6 +587,9 @@ const BUSY_LABELS = {
   "branch-at": "创建分支…",
   checkout: "切换分支…",
   merge: "合并分支…",
+  "merge-abort": "取消合并…",
+  "merge-continue": "完成合并提交…",
+  "conflict-resolve": "解决冲突…",
   rebase: "正在变基…",
   "rebase-from": "正在变基…",
   "rebase-squash": "正在变基并合成…",
@@ -547,7 +613,27 @@ async function run(label, fn, opts = {}) {
   try {
     const result = await fn();
     if (result?.repoId) state.repo = result.repoId;
-    if (label === "commit") state.message = "";
+    if (label === "commit" || label === "merge-continue" || label === "merge-abort") state.message = "";
+    if (result?.conflict) {
+      state.tab = "changes";
+      localStorage.setItem("local-git-tab", "changes");
+      state.file = "";
+      state.fileSide = "";
+      state.selectedFiles = [];
+      state.selectedSide = "";
+      state.conflictData = null;
+      state.conflictChoices = {};
+      state.conflictEditMode = false;
+      if (result.workspace?.mergeMessage) state.message = result.workspace.mergeMessage;
+    }
+    if (label === "conflict-resolve") {
+      state.file = "";
+      state.fileSide = "";
+      state.conflictData = null;
+      state.conflictChoices = {};
+      state.conflictEditMode = false;
+      state.conflictDraft = "";
+    }
     if (label !== "repo") {
       clearDiffCache(label === "refresh" || label === "fetch-all" ? "" : state.repo);
     }
@@ -633,6 +719,9 @@ function renderTopbar() {
   const dirtyCount = ws ? (ws.changes || []).length : 0;
   const aheadBadge = ws?.ahead ? `<span class="badge badge-ahead" title="领先上游 ${ws.ahead} 笔">↑${ws.ahead}</span>` : "";
   const behindBadge = ws?.behind ? `<span class="badge badge-behind" title="落后上游 ${ws.behind} 笔">↓${ws.behind}</span>` : "";
+  const mergeBadge = ws?.merging
+    ? `<button type="button" class="badge badge-conflict" data-jump-conflicts title="正在合并，点击到工作区处理冲突">${ws.conflictCount ? `合并中 · ${ws.conflictCount} 冲突` : "合并中 · 待提交"}</button>`
+    : "";
   const titleBranch = ws?.upstream ? `上游: ${ws.upstream}` : "未关联上游";
 
   return `
@@ -645,6 +734,7 @@ function renderTopbar() {
           <span class="ctx-branch" title="${esc(titleBranch)}">${esc(branchText)}</span>
           ${aheadBadge}${behindBadge}
         </div>
+        ${mergeBadge}
         <button type="button" class="btn btn-ghost btn-icon" data-act="open-folder" title="在资源管理器中打开当前目录" ${dis()}>${ICONS.folder}</button>
       </div>
       <div class="topbar-actions">
@@ -654,6 +744,7 @@ function renderTopbar() {
         <button type="button" class="btn" data-act="push" title="推送当前分支到远程" ${dis()}>${ICONS.push}<span>推送</span></button>
         <span class="topbar-sep"></span>
         <button type="button" class="btn" data-act="branch" title="新建并切换分支" ${dis()}>${ICONS.branch}<span>新建分支</span></button>
+        <button type="button" class="btn" data-act="merge-quick" title="将其他分支合并到当前分支" ${state.busy || ws?.detached ? "disabled" : ""}>${ICONS.merge}<span>合并</span></button>
         <button type="button" class="btn" data-act="wt-add" title="为当前仓库新建 Worktree（默认放在 _ai-branches）" ${dis()}>${ICONS.worktree}<span>新建 WT</span></button>
         <button type="button" class="btn btn-ghost btn-icon" data-act="refresh" title="刷新当前仓库和目录状态 (F5)" ${dis()}>${ICONS.refresh}</button>
       </div>
@@ -878,6 +969,45 @@ function shortWhen(iso) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function renderTargetBranchOptions(excludeBranch, preferredBranch) {
+  const all = (state.ws?.branches || []).filter((b) => b.name !== excludeBranch);
+  const wtBranches = otherWorktreeBranches();
+  const locals = all.filter((b) => !b.remote);
+  const remotes = all.filter((b) => b.remote);
+  const picked =
+    preferredBranch && all.some((b) => b.name === preferredBranch)
+      ? preferredBranch
+      : locals[0]?.name || remotes[0]?.name || "";
+  const parts = [];
+  if (locals.length) {
+    const opts = locals
+      .map((b) => {
+        const suffix = wtBranches.has(b.name) ? "（WT）" : "";
+        return `<option value="${esc(b.name)}" ${b.name === picked ? "selected" : ""}>${esc(b.name)}${suffix}</option>`;
+      })
+      .join("");
+    parts.push(`<optgroup label="本地分支 (${locals.length})">${opts}</optgroup>`);
+  }
+  if (remotes.length) {
+    const byRemote = new Map();
+    for (const b of remotes) {
+      const slash = b.name.indexOf("/");
+      const remoteName = slash > 0 ? b.name.slice(0, slash) : "远程";
+      if (!byRemote.has(remoteName)) byRemote.set(remoteName, []);
+      byRemote.get(remoteName).push(b);
+    }
+    const remoteKeys = [...byRemote.keys()].sort((a, b) => (a === "origin" ? -1 : b === "origin" ? 1 : a.localeCompare(b)));
+    for (const remoteName of remoteKeys) {
+      const list = byRemote.get(remoteName);
+      const opts = list
+        .map((b) => `<option value="${esc(b.name)}" ${b.name === picked ? "selected" : ""}>${esc(b.name)}</option>`)
+        .join("");
+      parts.push(`<optgroup label="远程分支 · ${esc(remoteName)} (${list.length})">${opts}</optgroup>`);
+    }
+  }
+  return { html: parts.join(""), count: all.length };
+}
+
 function renderGraphBranchOptions(wtBranches) {
   const allBranches = state.ws?.branches || [];
   const locals = allBranches.filter((b) => !b.remote);
@@ -944,6 +1074,7 @@ function renderGraphPanel() {
       ${focusChip}
       <span class="subbar-spacer"></span>
       <button type="button" class="btn btn-xs" data-act="squash" title="将当前分支最新连续几笔提交合并压缩为一个" ${state.busy || state.ws?.detached ? "disabled" : ""}>合成提交</button>
+      <button type="button" class="btn btn-xs" data-act="merge-quick" title="将其他分支合并到当前分支" ${state.busy || state.ws?.detached ? "disabled" : ""}>合并…</button>
       <button type="button" class="btn btn-xs" data-act="rebase-quick" title="将当前分支变基到另一条分支之后" ${state.busy || state.ws?.detached ? "disabled" : ""}>变基…</button>
     </div>
     <div class="graph-colhead">
@@ -1199,24 +1330,212 @@ function renderSideDiff(file, allowHunk) {
   return `${head}<div class="sbs"><div class="sbs-row sbs-head"><div>${esc(side.leftNote || "HEAD")}</div><div>${esc(side.rightNote || "工作区")}</div></div>${rows}</div>`;
 }
 
+function assembleConflictContent(data, choices) {
+  if (!data || !Array.isArray(data.blocks)) return data?.content || "";
+  const eol = data.eol || "\n";
+  const lines = [];
+  for (const block of data.blocks) {
+    if (block.kind === "common") {
+      lines.push(...block.lines);
+      continue;
+    }
+    const choice = choices[block.id];
+    if (choice === "ours") {
+      lines.push(...block.ours);
+    } else if (choice === "theirs") {
+      lines.push(...block.theirs);
+    } else if (choice === "both") {
+      lines.push(...block.ours, ...block.theirs);
+    } else if (choice === "both-rev") {
+      lines.push(...block.theirs, ...block.ours);
+    } else {
+      lines.push(`<<<<<<< ${block.oursHead || "HEAD"}`);
+      lines.push(...block.ours);
+      lines.push("=======");
+      lines.push(...block.theirs);
+      lines.push(`>>>>>>> ${block.theirsHead || "MERGE_HEAD"}`);
+    }
+  }
+  return lines.join(eol);
+}
+
+function conflictKindLabel(data) {
+  if (!data) return "冲突";
+  if (data.binary) return "二进制冲突";
+  const map = {
+    UU: "双方修改冲突",
+    AA: "双方新增冲突",
+    DD: "双方删除冲突",
+    DU: "当前已删 / 合入修改",
+    UD: "当前修改 / 合入已删",
+    AU: "当前新增冲突",
+    UA: "合入新增冲突",
+  };
+  return map[data.code] || `冲突 (${data.code || "U"})`;
+}
+
+function renderConflictResolver(data) {
+  if (!data) return `<p class="empty">正在读取冲突详情…</p>`;
+  const kindLabel = conflictKindLabel(data);
+  const conflictBlocks = (data.blocks || []).filter((b) => b.kind === "conflict");
+  const totalBlocks = conflictBlocks.length;
+  const chosenBlocks = conflictBlocks.filter((b) => Boolean(state.conflictChoices[b.id])).length;
+  const allChosen = totalBlocks > 0 && chosenBlocks === totalBlocks;
+  const canVisual = !data.binary && data.exists && data.hasMarkers && !data.oursDeleted && !data.theirsDeleted;
+
+  if (!canVisual && !state.conflictEditMode) {
+    const desc = data.binary
+      ? "这是二进制文件冲突，无法逐行合并，请直接选择要保留的版本。"
+      : data.oursDeleted && data.theirsDeleted
+        ? "当前分支和合入分支都删除了这个文件。"
+        : data.oursDeleted
+          ? "当前分支删除了此文件，而合入分支修改了此文件。"
+          : data.theirsDeleted
+            ? "当前分支修改了此文件，而合入分支删除了此文件。"
+            : "此文件没有检测到标准冲突标记，可直接选择保留哪一侧或手动编辑后标记已解决。";
+    const oursBtn = data.oursDeleted
+      ? `<button type="button" class="btn btn-danger" data-conflict-quick="ours" ${dis()}>按当前分支删除</button>`
+      : `<button type="button" class="btn btn-primary" data-conflict-quick="ours" ${dis()}>保留当前分支版本 (Ours)</button>`;
+    const theirsBtn = data.theirsDeleted
+      ? `<button type="button" class="btn btn-danger" data-conflict-quick="theirs" ${dis()}>按合入分支删除</button>`
+      : `<button type="button" class="btn" data-conflict-quick="theirs" ${dis()}>采用合入分支版本 (Theirs)</button>`;
+    const delBtn =
+      !data.oursDeleted && !data.theirsDeleted
+        ? `<button type="button" class="btn btn-ghost" data-conflict-quick="delete" ${dis()}>删除此文件</button>`
+        : "";
+    const editBtn =
+      !data.binary && data.exists
+        ? `<button type="button" class="btn btn-ghost" data-conflict-edit-toggle ${dis()}>手动编辑文本</button>`
+        : "";
+    return `
+      <div class="conflict-head">
+        <div class="conflict-head-left">
+          <b>${esc(data.path)}</b>
+          <span class="badge badge-conflict">${esc(kindLabel)}</span>
+        </div>
+      </div>
+      <div class="conflict-card-box">
+        <p>${esc(desc)}</p>
+        <div class="conflict-quick-actions">${oursBtn}${theirsBtn}${delBtn}${editBtn}</div>
+      </div>`;
+  }
+
+  const headActions = state.conflictEditMode
+    ? `<button type="button" class="btn btn-xs" data-conflict-edit-toggle ${dis()}>切回逐块选择</button>
+       <button type="button" class="btn btn-primary btn-xs" data-conflict-save ${dis()}>保存并标记已解决</button>`
+    : `<button type="button" class="btn btn-xs" data-conflict-quick="ours" title="直接采用当前分支完整文件并标记已解决" ${dis()}>直接用当前</button>
+       <button type="button" class="btn btn-xs" data-conflict-quick="theirs" title="直接采用合入分支完整文件并标记已解决" ${dis()}>直接用合入</button>
+       <button type="button" class="btn btn-xs" data-conflict-all-both title="所有冲突块均选中「保留两边」" ${dis()}>全保留两边</button>
+       <button type="button" class="btn btn-xs" data-conflict-edit-toggle ${dis()}>手动编辑</button>
+       <button type="button" class="btn btn-primary btn-xs" data-conflict-save ${state.busy || !allChosen ? "disabled" : ""} title="${allChosen ? "写入合并结果并暂存" : "请先为每一处冲突选择方案"}">保存并标记已解决 (${chosenBlocks}/${totalBlocks})</button>`;
+
+  let bodyHtml = "";
+  if (state.conflictEditMode) {
+    const hasLeftover = /^(<<<<<<< |=======$|>>>>>>> )/m.test(String(state.conflictDraft || "").replace(/\r\n/g, "\n"));
+    const warn = hasLeftover
+      ? `<div class="hint-banner is-warn">检测到文件中仍有未清理的冲突标记（&lt;&lt;&lt;&lt;&lt;&lt;&lt; / ======= / &gt;&gt;&gt;&gt;&gt;&gt;&gt;），清理后即可保存标记已解决。</div>`
+      : `<div class="hint-banner">未检测到冲突标记，点击上方「保存并标记已解决」即可写入并暂存。</div>`;
+    bodyHtml = `${warn}<textarea id="conflict-editor" class="conflict-editor" spellcheck="false">${esc(state.conflictDraft)}</textarea>`;
+  } else {
+    const choiceLabels = {
+      ours: "已选：当前分支",
+      theirs: "已选：合入分支",
+      both: "已选：当前 + 合入",
+      "both-rev": "已选：合入 + 当前",
+    };
+    bodyHtml = (data.blocks || [])
+      .map((block) => {
+        if (block.kind === "common") {
+          const ls = block.lines || [];
+          if (!ls.length || (ls.length === 1 && ls[0] === "")) return "";
+          const shown =
+            ls.length > 8
+              ? `${ls.slice(0, 3).map(esc).join("\n")}\n<span class="conflict-fold">…… 省略 ${ls.length - 6} 行未冲突上下文 ……</span>\n${ls.slice(-3).map(esc).join("\n")}`
+              : ls.map(esc).join("\n");
+          return `<pre class="conflict-common">${shown}</pre>`;
+        }
+        const ch = state.conflictChoices[block.id] || "";
+        const oursOn = ch === "ours" || ch === "both" || ch === "both-rev";
+        const theirsOn = ch === "theirs" || ch === "both" || ch === "both-rev";
+        const btn = (val, text) =>
+          `<button type="button" class="btn btn-xs ${ch === val ? "btn-primary" : ""}" data-conflict-pick="${block.id}" data-pick-val="${val}">${text}</button>`;
+        return `
+          <section class="conflict-block ${ch ? "is-picked" : ""}">
+            <div class="conflict-block-head">
+              <span class="conflict-block-title">冲突 #${block.id + 1}</span>
+              <span class="conflict-block-status ${ch ? "is-done" : ""}">${ch ? choiceLabels[ch] : "待选择"}</span>
+              <div class="conflict-block-btns">
+                ${btn("ours", "采用当前")}
+                ${btn("theirs", "采用合入")}
+                ${btn("both", "当前 + 合入")}
+                ${btn("both-rev", "合入 + 当前")}
+              </div>
+            </div>
+            <div class="conflict-sides">
+              <div class="conflict-side is-ours ${oursOn ? "is-chosen" : ""}">
+                <div class="conflict-side-head">当前分支 (${esc(block.oursHead || "HEAD")})</div>
+                <pre>${esc(block.ours.length ? block.ours.join("\n") : "（空）")}</pre>
+              </div>
+              <div class="conflict-side is-theirs ${theirsOn ? "is-chosen" : ""}">
+                <div class="conflict-side-head">合入分支 (${esc(block.theirsHead || "MERGE_HEAD")})</div>
+                <pre>${esc(block.theirs.length ? block.theirs.join("\n") : "（空）")}</pre>
+              </div>
+            </div>
+          </section>`;
+      })
+      .join("");
+  }
+
+  return `
+    <div class="conflict-head">
+      <div class="conflict-head-left">
+        <b>${esc(data.path)}</b>
+        <span class="badge badge-conflict">${esc(kindLabel)}</span>
+      </div>
+      <div class="conflict-head-actions">${headActions}</div>
+    </div>
+    ${bodyHtml}`;
+}
+
 function renderChangesView() {
   const changes = state.ws?.changes || [];
+  const conflicts = changes.filter(isConflict);
   const staged = changes.filter(isStaged);
-  const unstaged = changes.filter(isUnstaged);
+  const unstaged = changes.filter((c) => isUnstaged(c) && !isConflict(c));
+  const stagedSel = selectedFilesFor("staged");
+  const unstagedSel = selectedFilesFor("unstaged");
+  const stagedSelSet = new Set(stagedSel);
+  const unstagedSelSet = new Set(unstagedSel);
 
-  const renderRows = (list, side) =>
+  const renderConflictRows = () =>
+    conflicts
+      .map((change) => {
+        const isPreview = state.file === change.path && state.fileSide === "conflict";
+        const bits = pathBits(change.path);
+        const code = `${change.index || ""}${change.worktree || ""}`;
+        return `<div role="option" aria-selected="${isPreview ? "true" : "false"}" class="file-row change-item is-conflict-row ${isPreview ? "is-on is-selected" : ""}" data-file="${esc(change.path)}" data-side="conflict" title="${esc(change.path)}（点击在右侧解决冲突）">
+          <span class="file-row-name">${esc(bits.name)}${bits.parent ? `<span class="file-row-dir">${esc(bits.parent)}</span>` : ""}</span>
+          <span class="status-code st-U" title="合并冲突 (${esc(code)})">${esc(code.trim() || "U")}</span>
+        </div>`;
+      })
+      .join("");
+
+  const renderRows = (list, side, selSet) =>
     list.length
       ? list
           .map((change) => {
-            const on = state.file === change.path && state.fileSide === side ? "is-on" : "";
+            const isPreview = state.file === change.path && state.fileSide === side;
+            const isSel = selSet.has(change.path);
+            const cls = [isSel ? "is-selected" : "", isPreview ? "is-on" : ""].filter(Boolean).join(" ");
             const bits = pathBits(change.path);
-            const checked = side === "staged" ? "checked" : "";
-            return `<div class="change-row">
-              <input type="checkbox" data-check="${esc(change.path)}" data-check-side="${side}" ${checked} ${dis()} />
-              <button type="button" class="file-row ${on}" data-file="${esc(change.path)}" data-side="${side}" title="${esc(change.path)}">
-                <span class="file-row-name">${esc(bits.name)}${bits.parent ? `<span class="file-row-dir">${esc(bits.parent)}</span>` : ""}</span>
-                <span class="status-code ${statusClass(change, side)}" title="${esc(statusTitle(change, side))}">${esc(statusCode(change, side))}</span>
-              </button>
+            const quickBtn =
+              side === "staged"
+                ? `<button type="button" class="row-quick-act" data-quick-stage="${esc(change.path)}" data-quick-side="staged" title="取消暂存此文件" ${dis()}>−</button>`
+                : `<button type="button" class="row-quick-act" data-quick-stage="${esc(change.path)}" data-quick-side="unstaged" title="暂存此文件" ${dis()}>+</button>`;
+            return `<div role="option" aria-selected="${isSel ? "true" : "false"}" class="file-row change-item ${cls}" data-file="${esc(change.path)}" data-side="${side}" title="${esc(change.path)}（单击查看 · Ctrl/Shift 多选 · 双击${side === "staged" ? "取消暂存" : "暂存"}）">
+              <span class="file-row-name">${esc(bits.name)}${bits.parent ? `<span class="file-row-dir">${esc(bits.parent)}</span>` : ""}</span>
+              <span class="status-code ${statusClass(change, side)}" title="${esc(statusTitle(change, side))}">${esc(statusCode(change, side))}</span>
+              ${quickBtn}
             </div>`;
           })
           .join("")
@@ -1224,51 +1543,98 @@ function renderChangesView() {
 
   let diffHtml = `<p class="empty">${changes.length ? "点击左侧文件查看差异" : "工作区干净，没有未提交改动"}</p>`;
   if (state.file) {
-    if (!state.diff) {
+    const cur = changes.find((c) => c.path === state.file);
+    if (isConflict(cur) || state.fileSide === "conflict") {
+      diffHtml = renderConflictResolver(state.conflictData);
+    } else if (!state.diff) {
       diffHtml = `<p class="empty">正在读取差异…</p>`;
     } else {
       const hints = state.diff.hints || [];
       const banner = hints.length ? `<div class="hint-banner ${hintTone(hints) === "warn" ? "is-warn" : ""}">${esc(hints.join("\n"))}</div>` : "";
       const file = (state.diff.files || []).find((f) => f.path === state.file) || (state.diff.files || [])[0];
-      const cur = changes.find((c) => c.path === state.file);
       const allowHunk = state.fileSide !== "staged" && !isConflict(cur);
       diffHtml = banner + (file ? renderSideDiff(file, allowHunk) : `<p class="empty">没有差异</p>`);
     }
   }
 
-  const count = staged.length;
-  return `
-    <div class="changes-layout">
-      <div class="changes-left">
-        <div class="changes-scroll">
-          <section class="change-section">
-            <div class="change-section-head">
-              <span>已暂存 (${staged.length})</span>
-              <button type="button" class="btn btn-ghost btn-xs" data-act="unstage-all" ${state.busy || !staged.length ? "disabled" : ""}>全部取消</button>
-            </div>
-            ${renderRows(staged, "staged")}
-          </section>
-          <section class="change-section">
-            <div class="change-section-head">
-              <span>未暂存 (${unstaged.length})</span>
-              <div style="display:flex;gap:4px">
-                <button type="button" class="btn btn-ghost btn-xs" data-act="stash-push" ${state.busy || !changes.length ? "disabled" : ""}>贮藏</button>
-                <button type="button" class="btn btn-ghost btn-xs" data-act="stage-all" ${state.busy || !unstaged.length ? "disabled" : ""}>全部暂存</button>
-              </div>
-            </div>
-            ${renderRows(unstaged, "unstaged")}
-          </section>
+  const merging = Boolean(state.ws?.merging);
+  const mergeBanner = merging
+    ? `<div class="merge-banner ${conflicts.length ? "is-warn" : "is-ready"}">
+        <div class="merge-banner-text">
+          ${
+            conflicts.length
+              ? `<b>合并冲突待解决</b>：还有 <b>${conflicts.length}</b> 个冲突文件。在左侧点选冲突文件，右侧逐块选择保留方案并点击「保存并标记已解决」。`
+              : `<b>所有合并冲突已解决</b>：可以点击「完成合并提交」结束本次合并。`
+          }
         </div>
-        <div class="commit-panel">
-          <textarea id="message" class="textarea" placeholder="填写提交说明…（Ctrl+Enter 快速提交）">${esc(state.message)}</textarea>
-          <div class="commit-actions">
-            <span class="commit-hint">${count ? `将提交 ${count} 个已暂存文件` : "请先勾选要提交的文件"}</span>
-            <button type="button" class="btn btn-primary" data-act="commit" ${state.busy || !count ? "disabled" : ""}>提交 (${count})</button>
+        <div class="merge-banner-actions">
+          ${conflicts.length === 0 ? `<button type="button" class="btn btn-primary btn-xs" data-act="merge-continue" ${dis()}>完成合并提交</button>` : ""}
+          <button type="button" class="btn btn-danger btn-xs" data-act="merge-abort" ${dis()}>取消合并</button>
+        </div>
+      </div>`
+    : "";
+
+  const conflictSection = conflicts.length
+    ? `<section class="change-section conflict-section">
+        <div class="change-section-head is-conflict">
+          <span class="change-section-title">冲突待解决 (${conflicts.length})</span>
+        </div>
+        ${renderConflictRows()}
+      </section>`
+    : "";
+
+  const count = staged.length;
+  const commitBtn = merging
+    ? `<button type="button" class="btn btn-primary" data-act="merge-continue" ${state.busy || conflicts.length > 0 ? "disabled" : ""}>${conflicts.length ? `先解决 ${conflicts.length} 个冲突` : "完成合并提交"}</button>`
+    : `<button type="button" class="btn btn-primary" data-act="commit" ${state.busy || !count ? "disabled" : ""}>提交 (${count})</button>`;
+  const commitHint = merging
+    ? conflicts.length
+      ? `还剩 ${conflicts.length} 个冲突未解决`
+      : "所有冲突已解决，确认说明后即可完成合并"
+    : count
+      ? `将提交 ${count} 个已暂存文件`
+      : "支持 Ctrl / Shift 多选 · 双击快速暂存";
+
+  return `
+    <div class="changes-shell">
+      ${mergeBanner}
+      <div class="changes-layout">
+        <div class="changes-left">
+          <div class="changes-scroll">
+            ${conflictSection}
+            <section class="change-section">
+              <div class="change-section-head">
+                <span class="change-section-title">已暂存 (${staged.length})${stagedSel.length ? `<span class="sel-count">已选 ${stagedSel.length}</span>` : ""}</span>
+                <div style="display:flex;gap:4px">
+                  ${stagedSel.length ? `<button type="button" class="btn btn-primary btn-xs" data-act="unstage-selected" ${dis()}>取消暂存 (${stagedSel.length})</button>` : ""}
+                  <button type="button" class="btn btn-ghost btn-xs" data-act="unstage-all" ${state.busy || !staged.length ? "disabled" : ""}>全部取消</button>
+                </div>
+              </div>
+              ${renderRows(staged, "staged", stagedSelSet)}
+            </section>
+            <section class="change-section">
+              <div class="change-section-head">
+                <span class="change-section-title">未暂存 (${unstaged.length})${unstagedSel.length ? `<span class="sel-count">已选 ${unstagedSel.length}</span>` : ""}</span>
+                <div style="display:flex;gap:4px">
+                  ${unstagedSel.length ? `<button type="button" class="btn btn-primary btn-xs" data-act="stage-selected" ${dis()}>暂存 (${unstagedSel.length})</button><button type="button" class="btn btn-ghost btn-xs" data-act="restore-selected" title="回滚选中的文件" ${dis()}>回滚</button>` : ""}
+                  <button type="button" class="btn btn-ghost btn-xs" data-act="stash-push" ${state.busy || !changes.length || merging ? "disabled" : ""}>贮藏</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-act="stage-all" ${state.busy || !unstaged.length ? "disabled" : ""}>全部暂存</button>
+                </div>
+              </div>
+              ${renderRows(unstaged, "unstaged", unstagedSelSet)}
+            </section>
+          </div>
+          <div class="commit-panel">
+            <textarea id="message" class="textarea" placeholder="${merging ? "合并提交说明（留空使用默认合并说明）" : "填写提交说明…（Ctrl+Enter 快速提交）"}">${esc(state.message)}</textarea>
+            <div class="commit-actions">
+              <span class="commit-hint">${esc(commitHint)}</span>
+              ${commitBtn}
+            </div>
           </div>
         </div>
-      </div>
-      <div class="detail-diff">
-        <div class="diff-scroll">${diffHtml}</div>
+        <div class="detail-diff">
+          <div class="diff-scroll">${diffHtml}</div>
+        </div>
       </div>
     </div>`;
 }
@@ -1411,6 +1777,13 @@ function selectRepo(id) {
   state.sha = "";
   state.file = "";
   state.fileSide = "";
+  state.selectedFiles = [];
+  state.selectedSide = "";
+  state.anchorFile = "";
+  state.conflictData = null;
+  state.conflictChoices = {};
+  state.conflictEditMode = false;
+  state.conflictDraft = "";
   state.logFile = "";
   state.picks = {};
   state.selectedBranch = "";
@@ -1512,12 +1885,31 @@ function bind() {
     };
   });
 
-  app.querySelectorAll("[data-file]").forEach((node) => {
-    node.onclick = async () => {
-      state.file = node.dataset.file;
-      state.fileSide = node.dataset.side === "staged" ? "staged" : "unstaged";
-      state.preferStash = false;
-      state.diff = null;
+  app.querySelectorAll("[data-quick-stage]").forEach((btn) => {
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      if (state.busy) return;
+      const file = btn.dataset.quickStage;
+      const side = btn.dataset.quickSide;
+      if (!file) return;
+      if (side === "staged") {
+        run("unstage", () => api("/api/unstage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
+      } else {
+        run("stage", () => api("/api/stage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
+      }
+    };
+  });
+
+  app.querySelectorAll("[data-jump-conflicts]").forEach((btn) => {
+    btn.onclick = async () => {
+      state.tab = "changes";
+      localStorage.setItem("local-git-tab", "changes");
+      const firstConflict = (state.ws?.changes || []).find(isConflict);
+      if (firstConflict) {
+        state.file = firstConflict.path;
+        state.fileSide = "conflict";
+        state.conflictData = null;
+      }
       render();
       try {
         await loadDiff();
@@ -1526,20 +1918,210 @@ function bind() {
       }
       render();
     };
-    node.oncontextmenu = (event) => {
-      event.preventDefault();
-      const file = node.dataset.file || "";
-      if (!file) return;
-      showMenu(event.clientX, event.clientY, [{ label: "回滚这个文件", act: "restore-file", name: file, danger: true }]);
+  });
+
+  app.querySelectorAll("[data-conflict-pick]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = Number(btn.dataset.conflictPick);
+      const val = btn.dataset.pickVal;
+      state.conflictChoices[id] = val;
+      render();
     };
   });
 
-  app.querySelectorAll("[data-check]").forEach((node) => {
-    node.onchange = () => {
-      const file = node.dataset.check;
-      if (!file || state.busy) return;
-      if (node.checked) run("stage", () => api("/api/stage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
-      else run("unstage", () => api("/api/unstage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
+  app.querySelectorAll("[data-conflict-all-both]").forEach((btn) => {
+    btn.onclick = () => {
+      for (const block of state.conflictData?.blocks || []) {
+        if (block.kind === "conflict") state.conflictChoices[block.id] = "both";
+      }
+      render();
+    };
+  });
+
+  app.querySelectorAll("[data-conflict-edit-toggle]").forEach((btn) => {
+    btn.onclick = () => {
+      if (!state.conflictEditMode) {
+        state.conflictDraft = assembleConflictContent(state.conflictData, state.conflictChoices);
+        state.conflictEditMode = true;
+      } else {
+        state.conflictEditMode = false;
+      }
+      render();
+    };
+  });
+
+  const conflictEditor = app.querySelector("#conflict-editor");
+  if (conflictEditor) {
+    conflictEditor.oninput = () => {
+      state.conflictDraft = conflictEditor.value;
+    };
+  }
+
+  app.querySelectorAll("[data-conflict-quick]").forEach((btn) => {
+    btn.onclick = () => {
+      if (state.busy || !state.conflictData?.path) return;
+      const mode = btn.dataset.conflictQuick;
+      const file = state.conflictData.path;
+      run("conflict-resolve", () => api("/api/conflict/resolve", { body: { repo: state.repo, file, mode } }));
+    };
+  });
+
+  app.querySelectorAll("[data-conflict-save]").forEach((btn) => {
+    btn.onclick = () => {
+      if (state.busy || !state.conflictData?.path) return;
+      const file = state.conflictData.path;
+      const content = state.conflictEditMode
+        ? state.conflictDraft
+        : assembleConflictContent(state.conflictData, state.conflictChoices);
+      run("conflict-resolve", () =>
+        api("/api/conflict/resolve", { body: { repo: state.repo, file, mode: "content", content } })
+      );
+    };
+  });
+
+  app.querySelectorAll("[data-file]").forEach((node) => {
+    node.onclick = async (event) => {
+      if (event.target.closest("[data-quick-stage]")) return;
+      const file = node.dataset.file;
+      const side = node.dataset.side === "conflict" ? "conflict" : node.dataset.side === "staged" ? "staged" : "unstaged";
+      if (!file) return;
+      if (side === "conflict") {
+        const changed = state.file !== file || state.fileSide !== "conflict";
+        state.file = file;
+        state.fileSide = "conflict";
+        state.selectedFiles = [];
+        state.selectedSide = "";
+        state.anchorFile = "";
+        state.preferStash = false;
+        if (changed) {
+          state.conflictData = null;
+          state.conflictChoices = {};
+          state.conflictEditMode = false;
+        }
+        render();
+        if (changed || !state.conflictData) {
+          try {
+            await loadDiff();
+          } catch (error) {
+            showToast(error.message);
+          }
+          render();
+        }
+        return;
+      }
+      const list = filesOnSide(side).map((c) => c.path);
+      const ctrl = event.ctrlKey || event.metaKey;
+      const shift = event.shiftKey;
+      const prevFile = state.file;
+      const prevSide = state.fileSide;
+
+      if (shift) {
+        const anchor =
+          state.selectedSide === side && state.anchorFile && list.includes(state.anchorFile)
+            ? state.anchorFile
+            : state.fileSide === side && list.includes(state.file)
+              ? state.file
+              : file;
+        const a = list.indexOf(anchor);
+        const b = list.indexOf(file);
+        const range = a >= 0 && b >= 0 ? list.slice(Math.min(a, b), Math.max(a, b) + 1) : [file];
+        if (ctrl && state.selectedSide === side) {
+          const merged = new Set(state.selectedFiles);
+          for (const item of range) merged.add(item);
+          state.selectedFiles = list.filter((p) => merged.has(p));
+        } else {
+          state.selectedFiles = range;
+        }
+        state.selectedSide = side;
+        state.anchorFile = anchor;
+        state.file = file;
+        state.fileSide = side;
+      } else if (ctrl) {
+        if (state.selectedSide !== side) {
+          state.selectedSide = side;
+          state.selectedFiles = [file];
+          state.anchorFile = file;
+          state.file = file;
+          state.fileSide = side;
+        } else if (state.selectedFiles.includes(file)) {
+          state.selectedFiles = state.selectedFiles.filter((p) => p !== file);
+          if (!state.selectedFiles.length) {
+            state.selectedSide = "";
+            state.anchorFile = "";
+          } else if (state.file === file) {
+            state.file = state.selectedFiles[state.selectedFiles.length - 1];
+            state.fileSide = side;
+          }
+        } else {
+          state.selectedFiles = [...state.selectedFiles, file];
+          state.anchorFile = file;
+          state.file = file;
+          state.fileSide = side;
+        }
+      } else {
+        state.selectedSide = side;
+        state.selectedFiles = [file];
+        state.anchorFile = file;
+        state.file = file;
+        state.fileSide = side;
+      }
+
+      state.preferStash = false;
+      const needDiff = state.file && (state.file !== prevFile || state.fileSide !== prevSide || !state.diff);
+      if (needDiff) state.diff = null;
+      render();
+      if (needDiff) {
+        try {
+          await loadDiff();
+        } catch (error) {
+          showToast(error.message);
+        }
+        render();
+      }
+    };
+    node.ondblclick = (event) => {
+      if (state.busy || event.target.closest("[data-quick-stage]")) return;
+      const file = node.dataset.file;
+      const side = node.dataset.side === "conflict" ? "conflict" : node.dataset.side === "staged" ? "staged" : "unstaged";
+      if (!file || side === "conflict") return;
+      if (side === "staged") {
+        run("unstage", () => api("/api/unstage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
+      } else {
+        const entry = (state.ws?.changes || []).find((c) => c.path === file);
+        if (isConflict(entry)) return showToast("冲突文件不能直接暂存，请先解决冲突");
+        run("stage", () => api("/api/stage", { body: { repo: state.repo, files: [file], changesOnly: true } }));
+      }
+    };
+    node.oncontextmenu = (event) => {
+      event.preventDefault();
+      const file = node.dataset.file || "";
+      const side = node.dataset.side === "conflict" ? "conflict" : node.dataset.side === "staged" ? "staged" : "unstaged";
+      if (!file) return;
+      if (side === "conflict") {
+        showMenu(event.clientX, event.clientY, [
+          { label: "保留当前分支版本 (Ours)", act: "conflict-ours", name: file },
+          { label: "采用合入分支版本 (Theirs)", act: "conflict-theirs", name: file },
+        ]);
+        return;
+      }
+      if (!(state.selectedSide === side && state.selectedFiles.includes(file))) {
+        state.selectedSide = side;
+        state.selectedFiles = [file];
+        state.anchorFile = file;
+        state.file = file;
+        state.fileSide = side;
+        render();
+      }
+      const count = selectedFilesFor(side).length || 1;
+      const items =
+        side === "staged"
+          ? [{ label: count > 1 ? `取消暂存选中的 ${count} 个文件` : "取消暂存此文件", act: "unstage-selected" }]
+          : [
+              { label: count > 1 ? `暂存选中的 ${count} 个文件` : "暂存此文件", act: "stage-selected" },
+              { sep: true },
+              { label: count > 1 ? `回滚选中的 ${count} 个文件` : "回滚此文件", act: "restore-selected", danger: true },
+            ];
+      showMenu(event.clientX, event.clientY, items);
     };
   });
 
@@ -1563,7 +2145,24 @@ function bind() {
       event.preventDefault();
       const sha = node.dataset.sha || "";
       if (!sha) return;
+      const commit = (state.log?.commits || []).find((c) => c.sha === sha);
+      const curBranch = state.ws?.detached ? "" : state.ws?.branch || "";
+      const headSha = curBranch ? (state.ws?.branches || []).find((b) => !b.remote && b.name === curBranch)?.sha : "";
+      const mergeItems = [];
+      if (!state.ws?.detached && curBranch) {
+        const refNames = (commit?.refs || [])
+          .filter((r) => r && (r.kind === "local" || r.kind === "remote") && r.name && r.name !== curBranch)
+          .map((r) => r.name);
+        if (refNames.length) {
+          for (const refName of refNames) {
+            mergeItems.push({ label: `合并「${refName}」到当前分支`, act: "merge", name: refName });
+          }
+        } else if (sha !== headSha) {
+          mergeItems.push({ label: `合并此提交 (${(commit?.shortSha || sha).slice(0, 7)}) 到当前分支`, act: "merge-sha", sha });
+        }
+      }
       showMenu(event.clientX, event.clientY, [
+        ...mergeItems,
         { label: "拣选到当前分支", act: "pick-here", sha },
         { label: "从这里开始变基", act: "rebase-from", sha },
         { sep: true },
@@ -1731,7 +2330,7 @@ function bind() {
     msg.onkeydown = (event) => {
       if (event.ctrlKey && event.key === "Enter") {
         event.preventDefault();
-        action("commit");
+        action(state.ws?.merging ? "merge-continue" : "commit");
       }
     };
   }
@@ -2327,6 +2926,25 @@ async function action(name, arg, extra = {}) {
     loadGraph();
     return;
   }
+  if (name === "stage-selected") {
+    const picked = selectedFilesFor("unstaged");
+    const changeMap = new Map((state.ws?.changes || []).map((c) => [c.path, c]));
+    const files = picked.filter((p) => !isConflict(changeMap.get(p)));
+    if (!files.length) return showToast(picked.length ? "选中的文件存在冲突，无法暂存" : "先选择要暂存的文件");
+    return run("stage", () => api("/api/stage", { body: { repo: state.repo, files, changesOnly: true } }));
+  }
+  if (name === "unstage-selected") {
+    const files = selectedFilesFor("staged");
+    if (!files.length) return showToast("先选择要取消暂存的文件");
+    return run("unstage", () => api("/api/unstage", { body: { repo: state.repo, files, changesOnly: true } }));
+  }
+  if (name === "restore-selected") {
+    const files = selectedFilesFor("unstaged");
+    if (!files.length) return showToast("先选择要回滚的文件");
+    const preview = files.length <= 5 ? files.join("\n") : `${files.slice(0, 5).join("\n")}\n…等共 ${files.length} 个文件`;
+    if (!(await confirmBox("回滚选中文件", `确认放弃以下 ${files.length} 个文件的本地改动？此操作不可撤销。\n${preview}`, "确认回滚", true))) return;
+    return run("restore", () => api("/api/restore", { body: { repo: state.repo, files, changesOnly: true } }));
+  }
   if (name === "stage-all") {
     const files = (state.ws?.changes || []).filter((c) => isUnstaged(c) && !isConflict(c)).map((c) => c.path);
     if (!files.length) return;
@@ -2354,12 +2972,35 @@ async function action(name, arg, extra = {}) {
     if (!data?.name) return;
     return run("branch-at", () => api("/api/branch-at", { body: { repo: state.repo, name: data.name, sha: rev } }));
   }
-  if (name === "rebase-quick") {
+  if (name === "merge-quick") {
+    if (state.ws?.detached || !state.ws?.branch) return showToast("游离 HEAD 不能合并，请先切换到一个本地分支");
     if (dirtyBlocked()) return;
-    const branches = graphBranchNames().filter((b) => b !== state.ws?.branch);
-    if (!branches.length) return showToast("没有其他分支可以变基");
-    const options = branches.map((b) => `<option value="${esc(b)}">${esc(b)}</option>`).join("");
-    const data = await formBox("选择变基目标分支", `<p>将当前分支「${esc(hereName())}」变基到所选分支之后。</p><label class="field">目标分支<select name="onto" class="select">${options}</select></label>`, "下一步");
+    const { html, count } = renderTargetBranchOptions(state.ws.branch, state.selectedBranch);
+    if (!count) return showToast("没有其他分支可以合并");
+    const data = await formBox(
+      `合并到「${hereName()}」`,
+      `<p>将所选分支的改动合并到当前分支「${esc(hereName())}」。若发生冲突，将进入工作区逐块解决（随时可取消合并）。</p>
+       <label class="field">选择要合并进来的分支
+         <select name="branch" class="select">${html}</select>
+       </label>`,
+      "立即合并"
+    );
+    if (!data?.branch) return;
+    return run("merge", () => api("/api/merge", { body: { repo: state.repo, branch: data.branch, keepConflicts: true } }));
+  }
+  if (name === "rebase-quick") {
+    if (state.ws?.detached || !state.ws?.branch) return showToast("游离 HEAD 不能变基，请先切换到一个本地分支");
+    if (dirtyBlocked()) return;
+    const { html, count } = renderTargetBranchOptions(state.ws.branch, state.selectedBranch);
+    if (!count) return showToast("没有其他分支可以变基");
+    const data = await formBox(
+      "选择变基目标分支",
+      `<p>将当前分支「${esc(hereName())}」变基到所选分支之后。</p>
+       <label class="field">目标分支
+         <select name="onto" class="select">${html}</select>
+       </label>`,
+      "下一步"
+    );
     if (!data?.onto) return;
     return openReplay(data.onto);
   }
@@ -2384,8 +3025,31 @@ async function action(name, arg, extra = {}) {
     return run("checkout", () => api("/api/checkout", { body: { repo: state.repo, name: arg } }));
   }
   if (name === "merge") {
-    if (!(await confirmBox("合并分支", `把「${arg}」合并到当前分支「${hereName()}」。遇冲突会自动取消。`, "合并"))) return;
-    return run("merge", () => api("/api/merge", { body: { repo: state.repo, branch: arg } }));
+    if (state.ws?.detached || !state.ws?.branch) return showToast("游离 HEAD 不能合并，请先切换到一个本地分支");
+    if (dirtyBlocked()) return;
+    if (!(await confirmBox("合并分支", `把「${arg}」合并到当前分支「${hereName()}」。若遇冲突将留在工作区供你解决。`, "合并"))) return;
+    return run("merge", () => api("/api/merge", { body: { repo: state.repo, branch: arg, keepConflicts: true } }));
+  }
+  if (name === "merge-sha") {
+    const rev = extra.sha || state.sha;
+    if (!rev) return showToast("先点一次提交");
+    if (state.ws?.detached || !state.ws?.branch) return showToast("游离 HEAD 不能合并，请先切换到一个本地分支");
+    if (dirtyBlocked()) return;
+    if (!(await confirmBox("合并提交", `把提交 ${rev.slice(0, 7)} 合并到当前分支「${hereName()}」。若遇冲突将留在工作区供你解决。`, "合并"))) return;
+    return run("merge", () => api("/api/merge", { body: { repo: state.repo, branch: rev, keepConflicts: true } }));
+  }
+  if (name === "merge-abort") {
+    if (!(await confirmBox("取消合并", "确认中止本次合并并恢复到合并前的干净状态？已手动修改的冲突解决内容将会放弃。", "确认取消合并", true))) return;
+    return run("merge-abort", () => api("/api/merge/abort", { body: { repo: state.repo } }));
+  }
+  if (name === "merge-continue") {
+    if ((state.ws?.conflictCount || 0) > 0) return showToast("还有未解决的冲突文件，请先全部解决");
+    return run("merge-continue", () => api("/api/merge/continue", { body: { repo: state.repo, message: state.message } }));
+  }
+  if (name === "conflict-ours" || name === "conflict-theirs") {
+    if (!arg) return;
+    const mode = name === "conflict-ours" ? "ours" : "theirs";
+    return run("conflict-resolve", () => api("/api/conflict/resolve", { body: { repo: state.repo, file: arg, mode } }));
   }
   if (name === "squash") return openSquash();
   if (name === "replay") return openReplay(arg);
@@ -2502,9 +3166,32 @@ async function openClone() {
 
 /* Global shortcuts */
 document.addEventListener("keydown", (event) => {
-  if (event.key === "F5" && modal.hidden) {
+  if (!modal.hidden) return;
+  if (event.key === "F5" && !event.ctrlKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
     action("refresh");
+    return;
+  }
+  const tag = (document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (state.tab === "changes" && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+    const side = state.selectedSide || state.fileSide || (filesOnSide("unstaged").length ? "unstaged" : "staged");
+    const list = filesOnSide(side).map((c) => c.path);
+    if (!list.length) return;
+    event.preventDefault();
+    state.selectedSide = side;
+    state.selectedFiles = list;
+    state.anchorFile = list[0];
+    if (!state.file || state.fileSide !== side) {
+      state.file = list[0];
+      state.fileSide = side;
+    }
+    render();
+  } else if (state.tab === "changes" && event.key === "Escape" && state.selectedFiles.length) {
+    state.selectedFiles = [];
+    state.selectedSide = "";
+    state.anchorFile = "";
+    render();
   }
 });
 

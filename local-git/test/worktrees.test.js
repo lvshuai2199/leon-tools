@@ -240,3 +240,61 @@ test("log 支持 :local 与 :remote 筛选且 branches 返回分支 tip sha", as
   assert.ok(onlyRemote.commits.some((c) => c.message === "remote commit"));
   assert.ok(!onlyRemote.commits.some((c) => c.message === "local commit"));
 });
+
+test("merge keepConflicts 保留冲突并支持逐块解析、解决、完成与取消", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "local-git-merge-resolve-"));
+  const repo = path.join(base, "repo");
+  initRepo(repo);
+  fs.writeFileSync(path.join(repo, "app.txt"), "top\nline\nbottom\n");
+  execFileSync("git", ["add", "."], { cwd: repo, windowsHide: true, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "base"], { cwd: repo, windowsHide: true, stdio: "pipe" });
+
+  execFileSync("git", ["switch", "-c", "feat"], { cwd: repo, windowsHide: true, stdio: "pipe" });
+  fs.writeFileSync(path.join(repo, "app.txt"), "top\nfeat-change\nbottom\n");
+  execFileSync("git", ["add", "."], { cwd: repo, windowsHide: true, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "feat edit"], { cwd: repo, windowsHide: true, stdio: "pipe" });
+
+  execFileSync("git", ["switch", "main"], { cwd: repo, windowsHide: true, stdio: "pipe" });
+  fs.writeFileSync(path.join(repo, "app.txt"), "top\nmain-change\nbottom\n");
+  execFileSync("git", ["add", "."], { cwd: repo, windowsHide: true, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "main edit"], { cwd: repo, windowsHide: true, stdio: "pipe" });
+
+  // 1. Merge with keepConflicts -> stays in merging state
+  const m1 = await git.merge(repo, "repo", "feat", { keepConflicts: true });
+  assert.equal(m1.conflict, true);
+  assert.equal(m1.workspace.merging, true);
+  assert.equal(m1.workspace.conflictCount, 1);
+
+  // 2. Parse conflict blocks
+  const detail = await git.conflictDetail(repo, "app.txt");
+  assert.equal(detail.hasMarkers, true);
+  const cBlocks = detail.blocks.filter((b) => b.kind === "conflict");
+  assert.equal(cBlocks.length, 1);
+  assert.deepEqual(cBlocks[0].ours, ["main-change"]);
+  assert.deepEqual(cBlocks[0].theirs, ["feat-change"]);
+
+  // 3. Reject leftover markers
+  await assert.rejects(
+    git.resolveConflict(repo, "repo", "app.txt", { mode: "content", content: "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> feat\n" }),
+    /冲突标记/
+  );
+
+  // 4. Abort works cleanly
+  const aborted = await git.mergeAbort(repo, "repo");
+  assert.equal(aborted.workspace.merging, false);
+  assert.equal(fs.readFileSync(path.join(repo, "app.txt"), "utf8").replace(/\r\n/g, "\n"), "top\nmain-change\nbottom\n");
+
+  // 5. Merge again, resolve with custom merged content, then complete merge commit
+  const m2 = await git.merge(repo, "repo", "feat", { keepConflicts: true });
+  assert.equal(m2.conflict, true);
+  const resolved = await git.resolveConflict(repo, "repo", "app.txt", {
+    mode: "content",
+    content: "top\nmain-change\nfeat-change\nbottom\n",
+  });
+  assert.equal(resolved.workspace.conflictCount, 0);
+  const done = await git.mergeContinue(repo, "repo", "Merge feat with both changes");
+  assert.equal(done.workspace.merging, false);
+  assert.equal(fs.readFileSync(path.join(repo, "app.txt"), "utf8").replace(/\r\n/g, "\n"), "top\nmain-change\nfeat-change\nbottom\n");
+  const parents = execFileSync("git", ["rev-list", "--parents", "-n", "1", "HEAD"], { cwd: repo, encoding: "utf8" }).trim().split(/\s+/);
+  assert.equal(parents.length, 3); // HEAD + 2 merge parents
+});
