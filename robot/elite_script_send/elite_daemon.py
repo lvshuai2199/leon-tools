@@ -144,6 +144,29 @@ def _round(value, digits):
         return None
 
 
+def live_points(samples, limit):
+    """实时绘制点：带上旋转矢量 Rx/Ry/Rz（度），界面据此画姿态。抽样方式与 tcp_xyz 相同。"""
+    out = []
+    total = len(samples)
+    if total > limit:
+        step = float(total - 1) / float(limit - 1)
+        rows = [samples[int(round(i * step))] for i in range(limit)]
+    else:
+        rows = samples
+    for row in rows:
+        x, y, z = row.get("x_mm"), row.get("y_mm"), row.get("z_mm")
+        if x is None or y is None or z is None:
+            continue
+        px = {"x": _round(x, 2), "y": _round(y, 2), "z": _round(z, 2)}
+        rx, ry, rz = row.get("rx_deg"), row.get("ry_deg"), row.get("rz_deg")
+        if rx is not None and ry is not None and rz is not None:
+            px["rx"], px["ry"], px["rz"] = _round(rx, 3), _round(ry, 3), _round(rz, 3)
+        if row.get("t_s") is not None:
+            px["t"] = _round(row.get("t_s"), 3)
+        out.append(px)
+    return out
+
+
 def _mtime_text(path):
     try:
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(path.stat().st_mtime))
@@ -732,10 +755,7 @@ class EliteApp(object):
             }
             if with_points:
                 if rev is None or rev != self.rev:
-                    pts = tcp_xyz(self.samples, limit=POINTS_LIMIT)
-                    data["points"] = [
-                        [_round(x, 2), _round(y, 2), _round(z, 2)] for x, y, z in pts
-                    ]
+                    data["points"] = live_points(self.samples, POINTS_LIMIT)
                 else:
                     data["points"] = None
         data["log"] = self.logs_since(log_since)

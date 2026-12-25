@@ -184,6 +184,70 @@
     ctx.fillText("O", o[0] + 7, o[1] - 7);
   }
 
+  // Elite CS 的 Rx/Ry/Rz 是 RPY 欧拉角（度）：绕固定轴先 Rx、再 Ry、再 Rz，即 R = Rz(Rz) * Ry(Ry) * Rx(Rx)。
+  // 返回工具坐标系三根轴在基座系下的方向
+  function rotvecAxes(rx, ry, rz) {
+    var x = Number(rx) * Math.PI / 180;
+    var y = Number(ry) * Math.PI / 180;
+    var z = Number(rz) * Math.PI / 180;
+    if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
+    var cx = Math.cos(x), sx = Math.sin(x);
+    var cy = Math.cos(y), sy = Math.sin(y);
+    var cz = Math.cos(z), sz = Math.sin(z);
+    var R = [
+      [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+      [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+      [-sy, cy * sx, cy * cx]
+    ];
+    // 列向量 = 工具 X / Y / Z 轴
+    return [
+      [R[0][0], R[1][0], R[2][0]],
+      [R[0][1], R[1][1], R[2][1]],
+      [R[0][2], R[1][2], R[2][2]]
+    ];
+  }
+
+  var POSE_COLS = ["#FF6B6B", "#69DB7C", "#74C0FC"];
+
+  function drawPoseFrame(ctx, p, b, w, h, lenMm, strong) {
+    var axes = rotvecAxes(p.rx, p.ry, p.rz);
+    if (!axes) return;
+    var o = project(p.x, p.y, p.z, b, w, h);
+    ctx.save();
+    ctx.lineCap = "round";
+    for (var a = 0; a < 3; a++) {
+      var d = axes[a];
+      var e = project(p.x + d[0] * lenMm, p.y + d[1] * lenMm, p.z + d[2] * lenMm, b, w, h);
+      var dx = e[0] - o[0], dy = e[1] - o[1];
+      var len = Math.sqrt(dx * dx + dy * dy);
+      ctx.strokeStyle = POSE_COLS[a];
+      ctx.globalAlpha = strong ? 1 : 0.8;
+      ctx.lineWidth = strong ? 2.2 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(o[0], o[1]);
+      ctx.lineTo(e[0], e[1]);
+      ctx.stroke();
+      // 轴够长时在末端加小箭头，看得出正方向
+      if (len > 7) {
+        var ux = dx / len, uy = dy / len;
+        var hs = strong ? 5 : 3.6;
+        ctx.beginPath();
+        ctx.moveTo(e[0], e[1]);
+        ctx.lineTo(e[0] - ux * hs - uy * hs * 0.55, e[1] - uy * hs + ux * hs * 0.55);
+        ctx.moveTo(e[0], e[1]);
+        ctx.lineTo(e[0] - ux * hs + uy * hs * 0.55, e[1] - uy * hs - ux * hs * 0.55);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    if (strong) {
+      ctx.fillStyle = "#F8FAFC";
+      ctx.beginPath();
+      ctx.arc(o[0], o[1], 3, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+
   function TrajView(canvas, color, emptyText) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
@@ -196,6 +260,7 @@
     this.screen = [];
     this.raf = 0;
     this.drag = null;
+    this.hover = -1;
     this.bind();
   }
 
@@ -298,6 +363,41 @@
     var label = "TCP " + this.total + " 点";
     if (this.pts.length !== this.total) label += " · 显示 " + this.pts.length;
     ctx.fillText(label, 12, h - 10);
+    this.drawPoses(ctx, w, h, b, scale);
+  };
+
+  // 姿态：默认只在轨迹末端（当前 TCP 位置）画一组姿态坐标轴；悬停其他点时临时加画该点的姿态
+  TrajView.prototype.drawPoses = function (ctx, w, h, b, scale) {
+    var chk = $("chkPose");
+    if (!chk || !chk.checked || !this.pts.length) return;
+    var has = false;
+    for (var i = 0; i < this.pts.length; i++) {
+      if (this.pts[i].rx != null) { has = true; break; }
+    }
+    if (!has) return;
+    // 画面里只有一组，画得比原先沿途的小标记稍大、线条稍粗
+    var axisPx = Math.max(22, Math.min(38, Math.min(w, h) * 0.065));
+    var lenMm = axisPx / Math.max(scale, 1e-9);
+    var end = this.pts.length - 1;
+    var hover = this.hover;
+    var hoverOk = hover >= 0 && hover < this.pts.length && this.pts[hover].rx != null;
+    if (this.pts[end].rx != null && !(hoverOk && hover === end)) {
+      drawPoseFrame(ctx, this.pts[end], b, w, h, lenMm, true);
+    }
+    if (hoverOk) {
+      drawPoseFrame(ctx, this.pts[hover], b, w, h, lenMm * 1.15, true);
+    }
+    ctx.save();
+    ctx.font = "10.5px Consolas, Microsoft YaHei";
+    ctx.textAlign = "right";
+    var lx = w - 12, ly = h - 10;
+    var parts = [["蓝", "#74C0FC"], ["Z ", "#9CA3AF"], ["绿", "#69DB7C"], ["Y ", "#9CA3AF"], ["红", "#FF6B6B"], ["X ", "#9CA3AF"], ["姿态 ", "#9CA3AF"]];
+    for (var m = 0; m < parts.length; m++) {
+      ctx.fillStyle = parts[m][1];
+      ctx.fillText(parts[m][0], lx, ly);
+      lx -= ctx.measureText(parts[m][0]).width;
+    }
+    ctx.restore();
   };
 
   TrajView.prototype.nearest = function (mx, my) {
@@ -361,6 +461,10 @@
       var rect = cv.getBoundingClientRect();
       var idx = self.nearest(e.clientX - rect.left, e.clientY - rect.top);
       var info = $("hoverInfo");
+      if (idx !== self.hover) {
+        self.hover = idx;
+        self.schedule();
+      }
       if (idx < 0) { info.textContent = ""; return; }
       var p = self.pts[idx];
       var text = "X=" + fmt(p.x, 2) + "  Y=" + fmt(p.y, 2) + "  Z=" + fmt(p.z, 2) + " mm";
@@ -368,7 +472,10 @@
       if (p.t != null) text += "   t=" + fmt(p.t, 2) + " s";
       info.textContent = text;
     });
-    cv.addEventListener("mouseleave", function () { $("hoverInfo").textContent = ""; });
+    cv.addEventListener("mouseleave", function () {
+      $("hoverInfo").textContent = "";
+      if (self.hover !== -1) { self.hover = -1; self.schedule(); }
+    });
     cv.addEventListener("wheel", function (e) {
       e.preventDefault();
       CAM.dist *= (e.deltaY > 0 ? 1.08 : 0.92);
@@ -951,6 +1058,10 @@
     persist({ script_text: $("txtScript").value }, 900);
   });
   $("chkAxes").addEventListener("change", function () {
+    viewA.schedule();
+    viewB.schedule();
+  });
+  $("chkPose").addEventListener("change", function () {
     viewA.schedule();
     viewB.schedule();
   });
